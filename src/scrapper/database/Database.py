@@ -1,6 +1,15 @@
+import os
 import sqlite3
+from datetime import datetime, timezone
 from os.path import exists
 from configparser import ConfigParser, ExtendedInterpolation
+
+
+# Marker file left next to database.db when a write fails mid-crawl.
+# `scrapy crawl` exits 0 even when the crawl is stopped, so this file is
+# the only cross-process signal: meta.py refuses to stamp a run whose
+# marker exists, and `make clean` removes it together with the database.
+FAILED_WRITE_MARKER = '.write_failed'
 
 
 # The v4 catalog schema: a database file missing any of these tables is a
@@ -87,6 +96,21 @@ class Database:
     # -------------------------------------------------------------------------
     # Insert functions
     # -------------------------------------------------------------------------
+
+    def mark_failed_write(self):
+        """Record that the crawl produced a row that could not be written.
+
+        The spider is also stopped (the pipelines do that), but the scrapy
+        command itself exits 0 either way -- this marker is what the make
+        workflow can see, so a partial dump is never stamped as fresh.
+        """
+        try:
+            marker = os.path.join(
+                os.path.dirname(self.database_file_path), FAILED_WRITE_MARKER)
+            with open(marker, 'w') as handle:
+                handle.write(datetime.now(timezone.utc).isoformat() + '\n')
+        except OSError as e:
+            print("[ERR] - could not write the failure marker :: {}".format(e))
 
     def insert(self, table_name, item):
         """

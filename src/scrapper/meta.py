@@ -11,8 +11,9 @@ scraped_at -- stale data would look freshly scraped.
 
 import sys
 from datetime import datetime, timezone
+from os import path
 
-from database.Database import Database
+from database.Database import Database, FAILED_WRITE_MARKER
 from settings import CONFIG, YEAR
 from utils.DateUtils import get_scrapper_year
 
@@ -25,6 +26,15 @@ def scrape_year():
 def write_meta():
     db = Database()
     try:
+        marker = path.join(
+            path.dirname(db.database_file_path), FAILED_WRITE_MARKER)
+        if path.exists(marker):
+            print("[ERR] - the last crawl failed to write at least one row "
+                  "(see the crawl logs, marker: {}). Refusing to record "
+                  "scrape metadata -- fix the crawl and rerun, or 'make "
+                  "clean' to start over.".format(marker))
+            sys.exit(1)
+
         occurrences = db.cursor.execute(
             "SELECT count(*) FROM occurrence").fetchone()[0]
         if occurrences == 0:

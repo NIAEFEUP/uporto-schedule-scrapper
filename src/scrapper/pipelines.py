@@ -50,6 +50,9 @@ class BasePipeline:
             spider.logger.error(
                 "Write failed for %s %s :: %s -- stopping the crawl",
                 self.table_name, dict(item), e)
+            # Stopping the crawl does not make the scrapy command fail,
+            # so leave the marker meta.py checks before stamping the run.
+            self.db.mark_failed_write()
             spider.crawler.engine.close_spider(
                 spider,
                 'catalog write failed for {}'.format(self.table_name))
