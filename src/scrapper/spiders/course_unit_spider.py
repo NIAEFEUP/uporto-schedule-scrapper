@@ -35,11 +35,12 @@ class CourseUnitSpider(scrapy.Spider):
         self.user = CONFIG[USERNAME]
         self.password = CONFIG[PASSWORD]
         logging.getLogger('scrapy').propagate = False
-        # One visit per occurrence page: when several courses offer the
-        # same occurrence, the page's study-cycle table carries every
-        # course's row (curricular year + ects), so one visit is enough.
+        # One visit per occurrence page. An occurrence can be listed by the
+        # pesquisa of every course whose plan includes it; the first course
+        # to schedule it claims it (deterministic: courses are crawled in id
+        # order), which is the same ownership the tts Occurrence model
+        # allows -- one occurrence, one course.
         self.visited_occurrences = set()
-        self.known_course_ids = set()
 
     def format_login_url(self):
         return '{}?{}'.format(self.login_page_base, urlencode({
@@ -91,7 +92,6 @@ class CourseUnitSpider(scrapy.Spider):
         courses = {}
         for course_id, year, faculty_id in rows:
             courses.setdefault(course_id, (year, faculty_id))
-            self.known_course_ids.add(course_id)
 
         if self.course_ids:
             wanted = {int(c) for c in str(self.course_ids).split(',')}
@@ -169,45 +169,36 @@ class CourseUnitSpider(scrapy.Spider):
 
         acronym = self.extract_acronym(response)
 
-        # One row per known course in the study-cycle table: it carries
-        # the curricular year and the ects of the unit in each course's
+        # The crawling course's own row in the study-cycle table carries
+        # the curricular year and the ects of the unit in that course's
         # plan, so the legacy course_metadata crawl is folded into this
-        # visit.
-        offerings = self.extract_offerings(response, course_unit_id)
-        if not offerings:
+        # visit. Other courses listed on the page are NOT emitted: each
+        # is crawled through its own pesquisa (or shares the occurrence
+        # with this course, which the tts model attributes to one owner).
+        offering = self.extract_offering(response, course_unit_id)
+        if offering is None:
             self.logger.warning(
-                "Occurrence {} ({}) lists no known course -- skipping".format(
-                    course_unit_id, name))
+                "Occurrence {} ({}) has no study-cycle row for course {} "
+                "-- skipping".format(course_unit_id, name,
+                                     response.meta['course_id']))
             return
+        course_unit_year, ects = offering
 
-        # The occurrence belongs to its responsible course when that is a
-        # known one, otherwise to the first known course on the page.
-        responsible_id = self.extract_responsible_course_id(response)
-        occurrence_course_id = next(
-            (course_id for course_id, _, _ in offerings
-             if course_id == responsible_id),
-            offerings[0][0])
-
-        for course_id, course_unit_year, ects in offerings:
-            yield CourseUnit(
-                course_id=course_id,
-                sigarra_uc_id=sigarra_uc_id,
-                acronym=acronym,
-                name=name,
-                semester=semester,
-                course_unit_year=course_unit_year,
-            )
-
-        occurrence_ects = next(
-            ects for course_id, _, ects in offerings
-            if course_id == occurrence_course_id)
+        yield CourseUnit(
+            course_id=response.meta['course_id'],
+            sigarra_uc_id=sigarra_uc_id,
+            acronym=acronym,
+            name=name,
+            semester=semester,
+            course_unit_year=course_unit_year,
+        )
 
         yield Occurrence(
             id=int(course_unit_id),
             year=year,
-            course_id=occurrence_course_id,
+            course_id=response.meta['course_id'],
             sigarra_uc_id=sigarra_uc_id,
-            ects=occurrence_ects,
+            ects=ects,
             url=response.url,
             hash='',
         )
@@ -235,20 +226,21 @@ class CourseUnitSpider(scrapy.Spider):
                 return clean_text(value)
         return None
 
-    def extract_offerings(self, response, course_unit_id):
-        """Rows of the 'Ciclos de Estudo/Cursos' table, for known courses.
+    def extract_offering(self, response, course_unit_id):
+        """The crawling course's row in the 'Ciclos de Estudo/Cursos' table.
 
         Columns: Sigla | Nº de Estudantes | Plano de Estudos |
         Anos Curriculares | Créditos UCN | Créditos ECTS | ...
+        Returns (course_unit_year, ects) or None when the course has no
+        valid row on this page.
         """
         table = response.xpath(
             '//h3[text()="Ciclos de Estudo/Cursos"]/following-sibling::table[1]')
 
-        offerings = []
         for row in table.xpath('.//tr'):
             course_id = query_param(
                 row.xpath('.//td[1]//a/@href').extract_first(), 'pv_curso_id')
-            if course_id is None or int(course_id) not in self.known_course_ids:
+            if course_id is None or int(course_id) != response.meta['course_id']:
                 continue
 
             course_unit_year = parse_course_unit_year(
@@ -258,17 +250,7 @@ class CourseUnitSpider(scrapy.Spider):
                 self.logger.warning(
                     "Occurrence {}: course {} has no valid curricular year "
                     "or ects -- skipping its row".format(course_unit_id, course_id))
-                continue
+                return None
 
-            offerings.append((int(course_id), course_unit_year, ects))
-        return offerings
-
-    def extract_responsible_course_id(self, response):
-        href = response.xpath(
-            '//td[starts-with(text(), "Curso/CE Responsável")]'
-            '/following-sibling::td[1]//a/@href').extract_first()
-        course_id = query_param(href, 'pv_curso_id')
-        try:
-            return int(course_id)
-        except (TypeError, ValueError):
-            return None
+            return course_unit_year, ects
+        return None

@@ -17,10 +17,11 @@ course_units:
 meta:
 	python ./scrapper/meta.py
 
-# Scoped crawl for development: FEUP's course listing and a couple of
-# courses only, so a change can be verified without a full crawl.
+# Scoped crawl for development: FEUP's course listing and the FEUP trio
+# (L.EIC, M.EIC, MESW -- the committed tts fixture's scope) only, so a
+# change can be verified without a full crawl.
 # Usage: make smoke COURSES=22841,10861
-COURSES ?= 22841,10861
+COURSES ?= 22841,22862,10861
 smoke:
 	scrapy crawl faculties
 	scrapy crawl courses -a faculty=feup
