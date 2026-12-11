@@ -57,7 +57,10 @@ TTS_SCRAPY_PASSWORD=password
 ### :dash: Run
 
 - Gathering data (faculties, then each faculty's course listings, then the
-  course units offered by each course, then scrape metadata):
+  course units offered by each course, then scrape metadata). Both `make` and
+  `make smoke` rebuild the database from scratch first, so the dump always
+  reflects exactly the last crawl — rows that disappeared from Sigarra never
+  linger:
 
 ```bash
 docker-compose run scrapper make
@@ -65,12 +68,16 @@ docker-compose run scrapper make
 cd ./src && make
 ```
 
-- Scoped crawl for development — FEUP's course listing and a couple of courses
-  only, so a change can be verified without a full (multi-hour) crawl:
+- Scoped crawl for development — FEUP's listing and the FEUP trio (L.EIC,
+  M.EIC, MESW; the committed tts fixture's scope) only:
 
 ```bash
-cd ./src && make smoke COURSES=22841,10861
+cd ./src && make smoke COURSES=22841,22862,10861
 ```
+
+> Upgrading from the pre-v4 scraper? Delete the old `database.db` once
+> (`make clean`). The new schema is not compatible, and the scraper now
+> refuses to run against a legacy dump.
 
 - Dumping data:
 
@@ -101,10 +108,13 @@ cd ./src && make clean
 `./src/scrapper/database/dbs/database.db` is the artifact tts consumes.
 
 1. Copy it to the tts repository root as `database.db`.
-2. In tts, validate the dump first, then upsert the catalog (non-destructive,
-   safe to run against any host, including production):
+2. In tts, from the backend workspace (the commands are registered in
+   `apps/backend/package.json`, not the root), validate the dump first, then
+   upsert the catalog (non-destructive, safe to run against any host,
+   including production):
 
 ```bash
+cd apps/backend
 bun run catalog:ingest --dry-run
 bun run catalog:ingest
 ```

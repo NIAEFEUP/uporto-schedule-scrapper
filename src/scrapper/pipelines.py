@@ -8,6 +8,9 @@
 
 from configparser import ConfigParser, ExtendedInterpolation
 
+import sqlite3
+from scrapy.exceptions import CloseSpider
+
 from . import items
 from .database.Database import Database
 from tqdm import tqdm
@@ -34,7 +37,17 @@ class BasePipeline:
 
     def process_item(self, item, spider):
         self.process_pbar()
-        self.db.insert(self.table_name, item)
+        try:
+            self.db.insert(self.table_name, item)
+        except sqlite3.Error as e:
+            # A dump with silently missing rows would abort the tts
+            # ingest, so a failed write stops the crawl instead of
+            # limping on with a broken artifact.
+            spider.logger.error(
+                "Write failed for %s %s :: %s -- stopping the crawl",
+                self.table_name, dict(item), e)
+            raise CloseSpider(
+                "catalog write failed for {}".format(self.table_name))
         return item
 
     # -------------------------------------------------------------------------

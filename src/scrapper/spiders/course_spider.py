@@ -22,9 +22,17 @@ class CourseSpider(scrapy.Spider):
     def __init__(self, *args, **kwargs):
         super(CourseSpider, self).__init__(*args, **kwargs)
         self.year = self.get_year()
-        # One course detail page per course, even when several faculties
-        # offer it: FacultyCourse rows are emitted per faculty instead.
-        self.seen_courses = set()
+        # Courses whose detail page has been scheduled: one detail
+        # request per course, whichever faculty listing saw it first.
+        self.claimed_courses = set()
+        # Courses whose detail page resolved: a later faculty listing
+        # emits its FacultyCourse link directly.
+        self.resolved_courses = set()
+        # Faculty links per course, held back until the course detail
+        # resolves. An orphan faculty_course row (no matching course row)
+        # would abort the tts ingest, so links are only written once the
+        # course exists.
+        self.pending_links = {}
         logging.getLogger('scrapy').propagate = False
 
     def get_year(self):
@@ -81,14 +89,21 @@ class CourseSpider(scrapy.Spider):
                 continue
             course_id = int(course_id)
 
-            yield FacultyCourse(
-                faculty_id=response.meta['faculty_id'],
-                course_id=course_id,
-            )
-
-            if course_id in self.seen_courses:
+            if course_id in self.resolved_courses:
+                # The course already resolved through another faculty's
+                # listing; writes are idempotent (INSERT OR REPLACE).
+                yield FacultyCourse(
+                    faculty_id=response.meta['faculty_id'],
+                    course_id=course_id,
+                )
                 continue
-            self.seen_courses.add(course_id)
+
+            self.pending_links.setdefault(course_id, {})[
+                response.meta['faculty_id']] = href
+
+            if course_id in self.claimed_courses:
+                continue
+            self.claimed_courses.add(course_id)
 
             yield scrapy.Request(
                 url=response.urljoin(href),
@@ -110,22 +125,55 @@ class CourseSpider(scrapy.Spider):
         return None
 
     def parse_course(self, response):
+        course = self.parse_course_page(response)
+        if course is None:
+            # The page redirects, or carries no acronym or no name.
+            # Drop this faculty's claim so a later faculty listing can
+            # retry the detail from its own context; if none does, the
+            # course and its links are simply not written -- an orphan
+            # faculty_course row would abort the tts ingest.
+            course_id = response.meta['course_id']
+            faculty_id = response.meta['faculty_id']
+            self.claimed_courses.discard(course_id)
+            links = self.pending_links.get(course_id, {})
+            links.pop(faculty_id, None)
+            self.logger.warning(
+                "Course %s did not resolve under %s -- links held back",
+                course_id, faculty_id)
+            return
+
+        yield course
+
+        course_id = response.meta['course_id']
+        self.resolved_courses.add(course_id)
+        # The course now exists: every participating faculty's link is a
+        # real offering, so write them all.
+        for faculty_id in self.pending_links.get(course_id, {}):
+            yield FacultyCourse(
+                faculty_id=faculty_id,
+                course_id=course_id,
+            )
+        self.pending_links.pop(course_id, None)
+
+    def parse_course_page(self, response):
+        """Extract the Course from a cur_view page, or None when the page
+        does not describe a usable course."""
         # Some course pages just point to another one; nothing to scrape.
         if response.xpath('//*[@id="conteudoinner"]/div[1]/a').extract_first() is not None:
-            return
+            return None
 
         acronym = self.get_acronym(response)
         if not acronym:
             # Courses without an acronym are usually not available for
             # the current year.
-            return
+            return None
 
         name = clean_text(response.xpath(
             'string(//*[@id="conteudoinner"]/h1[2])').get())
         if not name:
-            return
+            return None
 
-        yield Course(
+        return Course(
             id=response.meta['course_id'],
             acronym=acronym,
             name=name,

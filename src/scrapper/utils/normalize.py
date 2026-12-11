@@ -52,9 +52,10 @@ def parse_ects(value):
     if text in ("", "-", "--", "nan", "NaN", "None"):
         return None
     try:
-        return float(text.replace(",", "."))
+        value = float(text.replace(",", "."))
     except ValueError:
         return None
+    return value if math.isfinite(value) else None
 
 
 def parse_course_unit_year(value):

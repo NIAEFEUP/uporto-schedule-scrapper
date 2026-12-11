@@ -35,12 +35,15 @@ class CourseUnitSpider(scrapy.Spider):
         self.user = CONFIG[USERNAME]
         self.password = CONFIG[PASSWORD]
         logging.getLogger('scrapy').propagate = False
-        # One visit per occurrence page. An occurrence can be listed by the
-        # pesquisa of every course whose plan includes it; the first course
-        # to schedule it claims it (deterministic: courses are crawled in id
-        # order), which is the same ownership the tts Occurrence model
-        # allows -- one occurrence, one course.
+        # Occurrence ids already claimed by a successful parse: every
+        # other course context visiting the same page is skipped.
         self.visited_occurrences = set()
+        # (course, occurrence) requests already scheduled. An occurrence
+        # can be listed by the pesquisa of every course whose plan
+        # includes it, so dedupe per pair, not per occurrence: when one
+        # context fails to claim the page, another course's pending
+        # request still can.
+        self.scheduled_pairs = set()
 
     def format_login_url(self):
         return '{}?{}'.format(self.login_page_base, urlencode({
@@ -127,10 +130,11 @@ class CourseUnitSpider(scrapy.Spider):
             course_unit_id = query_param(href, 'pv_ocorrencia_id')
             if course_unit_id is None:
                 continue
-            if course_unit_id in self.visited_occurrences:
-                # Already scheduled through another course's listing.
+            pair = (response.meta['course_id'], course_unit_id)
+            if pair in self.scheduled_pairs:
+                # Already scheduled through this course's listing.
                 continue
-            self.visited_occurrences.add(course_unit_id)
+            self.scheduled_pairs.add(pair)
 
             yield scrapy.http.Request(
                 url=response.urljoin(href),
@@ -139,6 +143,10 @@ class CourseUnitSpider(scrapy.Spider):
 
     def extractCourseUnitInfo(self, response):
         course_unit_id = query_param(response.url, 'pv_ocorrencia_id')
+
+        if course_unit_id in self.visited_occurrences:
+            # Another course context already claimed this occurrence.
+            return
 
         name = clean_text(response.xpath(
             'string(//div[@id="conteudoinner"]/h1[2])').get())
@@ -168,6 +176,13 @@ class CourseUnitSpider(scrapy.Spider):
             return
 
         acronym = self.extract_acronym(response)
+        if acronym is None:
+            # course_unit.acronym is NOT NULL: an Occurrence whose
+            # CourseUnit failed to write would abort the tts ingest.
+            self.logger.warning(
+                "Occurrence {} ({}) has no acronym -- skipping".format(
+                    course_unit_id, name))
+            return
 
         # The crawling course's own row in the study-cycle table carries
         # the curricular year and the ects of the unit in that course's
@@ -183,6 +198,12 @@ class CourseUnitSpider(scrapy.Spider):
                                      response.meta['course_id']))
             return
         course_unit_year, ects = offering
+
+        # Every guard passed: this course context claims the occurrence,
+        # and the pair below is written together. If any guard above had
+        # failed, another course's pending request for the same
+        # occurrence could still claim it.
+        self.visited_occurrences.add(course_unit_id)
 
         yield CourseUnit(
             course_id=response.meta['course_id'],
@@ -204,17 +225,47 @@ class CourseUnitSpider(scrapy.Spider):
         )
 
     def extract_sigarra_uc_id(self, response):
-        """Sigarra's stable course-unit id, from any pv_ucurr_id link."""
+        """Sigarra's stable course-unit id, from the occurrence page.
+
+        The "Outras ocorrências" option (ucurr_geral.ficha_uc_list) is
+        the authoritative link; the schedule searches carry the same id
+        as a fallback. If a page ever carries more than one distinct
+        pv_ucurr_id, prefer the ficha_uc_list one and warn: this id is
+        the course-unit identity key, and a silent mismatch would
+        corrupt the catalog.
+        """
+        ids = []
         for href in response.xpath(
                 '//a[contains(@href, "pv_ucurr_id=")]/@href').extract():
             value = query_param(href, 'pv_ucurr_id')
             if value is None:
                 continue
             try:
-                return int(value)
+                ids.append(int(value))
             except ValueError:
                 continue
-        return None
+
+        if not ids:
+            return None
+
+        if len(set(ids)) == 1:
+            return ids[0]
+
+        primary = None
+        for href in response.xpath(
+                '//a[contains(@href, "ucurr_geral.ficha_uc_list")]/@href').extract():
+            value = query_param(href, 'pv_ucurr_id')
+            try:
+                primary = int(value)
+                break
+            except (TypeError, ValueError):
+                continue
+
+        chosen = primary if primary is not None else ids[0]
+        self.logger.warning(
+            "%s carries multiple pv_ucurr_id values %s -- using %s",
+            response.url, sorted(set(ids)), chosen)
+        return chosen
 
     def extract_acronym(self, response):
         for label in ('Sigla', 'Acronym'):
