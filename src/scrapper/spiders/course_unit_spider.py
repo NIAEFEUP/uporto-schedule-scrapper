@@ -3,6 +3,7 @@ import json
 import logging
 
 import scrapy
+from scrapy.exceptions import CloseSpider
 from urllib.parse import urlencode
 
 from scrapper.settings import CONFIG, PASSWORD, USERNAME
@@ -71,9 +72,21 @@ class CourseUnitSpider(scrapy.Spider):
         """
         if response.status == 200:
             response_body = json.loads(response.body)
-            if response_body['authenticated']:
+            if response_body.get('authenticated'):
                 self.log("Successfully logged in. Let's start crawling!")
                 return self.courseRequests()
+            authenticated = response_body.get('authenticated')
+        else:
+            authenticated = None
+
+        # Without an authenticated session the crawl is silently empty.
+        # The make recipe's meta step would refuse to stamp such a run,
+        # but failing here makes the cause obvious immediately.
+        self.logger.error(
+            "Sigarra login failed (status %s, authenticated=%s) -- check "
+            "TTS_SCRAPY_USER and TTS_SCRAPY_PASSWORD",
+            response.status, authenticated)
+        raise CloseSpider('sigarra login failed')
 
     def courseRequests(self):
         print("Gathering course units")
