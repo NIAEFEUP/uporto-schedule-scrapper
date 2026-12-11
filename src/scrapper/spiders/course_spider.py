@@ -4,6 +4,7 @@ import scrapy
 
 from scrapper.settings import CONFIG, YEAR
 from scrapper.utils.DateUtils import get_scrapper_year
+from scrapper.utils import normalize
 from scrapper.utils.normalize import clean_text, normalize_course_type, query_param
 
 from ..items import Course, FacultyCourse
@@ -45,24 +46,27 @@ class CourseSpider(scrapy.Spider):
                      "run 'scrapy crawl faculties' first.")
             return
 
-        self.log("Crawling course listings for {} faculties (year {})".format(
-            len(faculties), self.year))
+        self.log("Crawling course listings for {} faculties x {} degree types (year {})".format(
+            len(faculties), len(normalize.DEGREE_COURSE_TYPES), self.year))
 
         for faculty_id in faculties:
-            yield scrapy.Request(
-                url='https://sigarra.up.pt/{}/pt/cur_geral.cur_inicio?pv_ano_lectivo={}'.format(
-                    faculty_id, self.year),
-                meta={'faculty_id': faculty_id},
-                callback=self.parse_course_index,
-            )
+            # cur_inicio hard-404s on pv_ano_lectivo, but the per-type
+            # listing accepts it, so the crawl supports past years too.
+            for course_type in sorted(normalize.DEGREE_COURSE_TYPES):
+                yield scrapy.Request(
+                    url='https://sigarra.up.pt/{}/pt/cur_geral.cur_tipo_curso_view?pv_ano_lectivo={}&pv_origem=CUR&pv_tipo_sigla={}'.format(
+                        faculty_id, self.year, course_type),
+                    meta={'faculty_id': faculty_id},
+                    callback=self.parse_course_index,
+                )
 
     def parse_course_index(self, response):
-        """Each faculty's course index lists every course it offers.
+        """Each faculty's per-type course listing (cur_tipo_curso_view).
 
         Joint degrees (e.g. PRODEB, shared between faculties) appear on
-        every participating faculty's index with the same pv_curso_id,
+        every participating faculty's listing with the same pv_curso_id,
         so the union of these pages yields the FacultyCourse relation
-        directly.
+        directly. Course links carry the pv_tipo_cur_sigla we filter on.
         """
         course_hrefs = response.xpath(
             '//a[contains(@href, "cur_geral.cur_view")]/@href').extract()
