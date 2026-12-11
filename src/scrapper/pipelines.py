@@ -9,7 +9,6 @@
 from configparser import ConfigParser, ExtendedInterpolation
 
 import sqlite3
-from scrapy.exceptions import CloseSpider
 
 from . import items
 from .database.Database import Database
@@ -35,19 +34,30 @@ class BasePipeline:
         self.config = ConfigParser(interpolation=ExtendedInterpolation())
         self.config.read(config_file)
 
-    def process_item(self, item, spider):
-        self.process_pbar()
+    def write(self, item, spider):
+        """Write one row; returns False after logging and closing the
+        crawl on failure.
+
+        A dump with silently missing rows would abort the tts ingest, so
+        a failed write stops the crawl instead of limping on. CloseSpider
+        raised from a pipeline is only logged as an item_error in
+        Scrapy 2.9, so the crawl is closed through the engine instead.
+        """
         try:
             self.db.insert(self.table_name, item)
+            return True
         except sqlite3.Error as e:
-            # A dump with silently missing rows would abort the tts
-            # ingest, so a failed write stops the crawl instead of
-            # limping on with a broken artifact.
             spider.logger.error(
                 "Write failed for %s %s :: %s -- stopping the crawl",
                 self.table_name, dict(item), e)
-            raise CloseSpider(
-                "catalog write failed for {}".format(self.table_name))
+            spider.crawler.engine.close_spider(
+                spider,
+                'catalog write failed for {}'.format(self.table_name))
+            return False
+
+    def process_item(self, item, spider):
+        self.process_pbar()
+        self.write(item, spider)
         return item
 
     # -------------------------------------------------------------------------
@@ -140,7 +150,17 @@ class CourseUnitPipeline(BasePipeline):
 
     def process_item(self, item, spider):
         if isinstance(item, items.CourseUnit):
-            super().process_item(item, spider)
+            self.process_pbar()
+            if not self.write(item, spider):
+                # The Occurrence for this (course, uc) pair must never be
+                # written orphaned -- the tts ingest aborts on occurrences
+                # without their unit -- so record the failure for the
+                # occurrence pipeline to honor.
+                failed = getattr(spider, 'failed_units', None)
+                if failed is None:
+                    failed = set()
+                    spider.failed_units = failed
+                failed.add((item['course_id'], item['sigarra_uc_id']))
         return item
 
 
@@ -152,5 +172,15 @@ class OccurrencePipeline(BasePipeline):
 
     def process_item(self, item, spider):
         if isinstance(item, items.Occurrence):
-            super().process_item(item, spider)
+            failed = getattr(spider, 'failed_units', None)
+            if failed is not None and \
+                    (item['course_id'], item['sigarra_uc_id']) in failed:
+                # Its CourseUnit write failed: the pair stays out of the
+                # dump together instead of leaving an orphan occurrence.
+                spider.logger.error(
+                    "Skipping occurrence %s/%s: its course unit failed to "
+                    "write", item['id'], item['year'])
+                return item
+            self.process_pbar()
+            self.write(item, spider)
         return item

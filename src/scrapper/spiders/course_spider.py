@@ -31,8 +31,13 @@ class CourseSpider(scrapy.Spider):
         # Faculty links per course, held back until the course detail
         # resolves. An orphan faculty_course row (no matching course row)
         # would abort the tts ingest, so links are only written once the
-        # course exists.
+        # course exists. Every discovered link survives failed attempts:
+        # links are real offerings whether or not their own detail
+        # context managed to parse the course page.
         self.pending_links = {}
+        # Faculty contexts whose detail request was already attempted per
+        # course, so a failing context is never retried in a loop.
+        self.attempted = {}
         logging.getLogger('scrapy').propagate = False
 
     def get_year(self):
@@ -99,11 +104,13 @@ class CourseSpider(scrapy.Spider):
                 continue
 
             self.pending_links.setdefault(course_id, {})[
-                response.meta['faculty_id']] = href
+                response.meta['faculty_id']] = (href, course_type)
 
             if course_id in self.claimed_courses:
                 continue
             self.claimed_courses.add(course_id)
+            self.attempted.setdefault(course_id, set()).add(
+                response.meta['faculty_id'])
 
             yield scrapy.Request(
                 url=response.urljoin(href),
@@ -126,31 +133,56 @@ class CourseSpider(scrapy.Spider):
 
     def parse_course(self, response):
         course = self.parse_course_page(response)
+        course_id = response.meta['course_id']
+        faculty_id = response.meta['faculty_id']
+
         if course is None:
-            # The page redirects, or carries no acronym or no name.
-            # Drop this faculty's claim so a later faculty listing can
-            # retry the detail from its own context; if none does, the
-            # course and its links are simply not written -- an orphan
-            # faculty_course row would abort the tts ingest.
-            course_id = response.meta['course_id']
-            faculty_id = response.meta['faculty_id']
+            # The page redirects, or carries no acronym or no name. The
+            # discovered links stay in pending_links: an orphan
+            # faculty_course row would abort the tts ingest, so links are
+            # only written if some faculty context resolves the course.
+            # Retry the detail from the next untried faculty context --
+            # listings that arrived before this failure never had the
+            # chance to schedule their own request -- and if that context
+            # fails too, its own handler retries the next one.
             self.claimed_courses.discard(course_id)
             links = self.pending_links.get(course_id, {})
-            links.pop(faculty_id, None)
+            tried = self.attempted.setdefault(course_id, set())
+            for other_faculty_id, (other_href, other_type) in links.items():
+                if other_faculty_id == faculty_id or other_faculty_id in tried:
+                    continue
+                self.claimed_courses.add(course_id)
+                tried.add(other_faculty_id)
+                self.logger.warning(
+                    "Course %s did not resolve under %s -- retrying under %s",
+                    course_id, faculty_id, other_faculty_id)
+                yield scrapy.Request(
+                    url=response.urljoin(other_href),
+                    meta={
+                        'faculty_id': other_faculty_id,
+                        'course_id': course_id,
+                        'course_type': other_type,
+                    },
+                    callback=self.parse_course,
+                )
+                return
+            # No untried context is available yet; a later faculty listing
+            # can still claim the course (claimed was discarded above).
             self.logger.warning(
-                "Course %s did not resolve under %s -- links held back",
+                "Course %s did not resolve under %s -- links held back "
+                "until another faculty context resolves it",
                 course_id, faculty_id)
             return
 
         yield course
 
-        course_id = response.meta['course_id']
         self.resolved_courses.add(course_id)
         # The course now exists: every participating faculty's link is a
-        # real offering, so write them all.
-        for faculty_id in self.pending_links.get(course_id, {}):
+        # real offering, so write them all -- including contexts whose own
+        # detail attempt failed.
+        for link_faculty_id in self.pending_links.get(course_id, {}):
             yield FacultyCourse(
-                faculty_id=faculty_id,
+                faculty_id=link_faculty_id,
                 course_id=course_id,
             )
         self.pending_links.pop(course_id, None)
