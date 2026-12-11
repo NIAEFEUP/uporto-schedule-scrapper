@@ -29,18 +29,13 @@ class Dump:
         dump_filepath = self.get_dump_filepath()
         db_filepath = self.get_db_filepath()
         con = sqlite3.connect(db_filepath)
+        cursor = con.cursor()
+        cursor.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        tables = [row[0] for row in cursor.fetchall()]
         f = open(dump_filepath, 'w', encoding="utf-8")
-        self.dump_table("faculty", con, f)
-        self.dump_table("course", con, f)
-        self.dump_table("course_unit", con, f)
-        self.dump_table("course_metadata", con, f)
-        self.dump_table("professor", con, f)
-        self.dump_table("class", con, f)
-        self.dump_table("slot", con, f)
-        self.dump_table("slot_class", con, f)
-        self.dump_table("slot_professor", con, f)
-        self.dump_table("course_group", con, f)
-        self.dump_table("course_unit_group", con, f)
+        for table in tables:
+            self.dump_table(table, con, f)
         f.close()
 
     def dump_table(self, table, con, f):

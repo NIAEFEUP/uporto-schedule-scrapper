@@ -1,8 +1,8 @@
-from re import A
 import scrapy
 
 from ..items import Faculty
-from datetime import datetime
+from ..utils.normalize import clean_text
+
 
 class FacultySpider(scrapy.Spider):
     name = "faculties"
@@ -18,15 +18,13 @@ class FacultySpider(scrapy.Spider):
     def extract_faculty_name(self, href):
         if href in self.faculty_special_cases:
             return self.faculty_special_cases[href]
-        
+
         return href.split("/")[-2]
 
     def parse(self, response):
         for facHtml in response.css('.component-margin.hot-links a'):
             yield Faculty(
-                acronym=self.extract_faculty_name(facHtml.css('::attr(href)').extract_first()),
-                name=facHtml.css('::text').extract_first(),
-                last_updated=datetime.now()
+                acronym=clean_text(self.extract_faculty_name(
+                    facHtml.css('::attr(href)').extract_first())),
+                name=clean_text(facHtml.css('::text').extract_first()),
             )
-
-        

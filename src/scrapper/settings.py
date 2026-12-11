@@ -16,11 +16,9 @@ CONFIG = {
     **os.environ,  # override loaded values with environment variables
 }
 
-PROD = 'PROD'
 YEAR = 'TTS_SCRAPY_YEAR'
 USERNAME = 'TTS_SCRAPY_USER'
 PASSWORD = 'TTS_SCRAPY_PASSWORD'
-VACANCY_COURSES = 'TTT_VACANCY_COURSES'
 BOT_NAME = 'scrapper'
 
 SPIDER_MODULES = ['scrapper.spiders']
@@ -77,12 +75,11 @@ CONCURRENT_REQUESTS_PER_DOMAIN = 1
 # Configure item pipelines
 # See http://scrapy.readthedocs.org/en/latest/topics/item-pipeline.html
 ITEM_PIPELINES = {
-    'scrapper.pipelines.FacultyPipeline': 0,
-    'scrapper.pipelines.CoursePipeline': 0,
-    'scrapper.pipelines.CourseMetadataPipeline': 0,
-    'scrapper.pipelines.CourseUnitPipeline': 0,
-    'scrapper.pipelines.CourseGroupPipeline': 0,
-    'scrapper.pipelines.CourseUnitGroupPipeline': 0,
+    'scrapper.pipelines.FacultyPipeline': 100,
+    'scrapper.pipelines.CoursePipeline': 200,
+    'scrapper.pipelines.FacultyCoursePipeline': 300,
+    'scrapper.pipelines.CourseUnitPipeline': 400,
+    'scrapper.pipelines.OccurrencePipeline': 500,
 }
 
 DOWNLOAD_DELAY = 2

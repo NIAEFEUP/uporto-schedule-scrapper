@@ -1,8 +1,8 @@
-.PHONY: all clean
+.PHONY: all smoke clean
 FILES = $(shell ls)
 
-# all: info faculties courses course_units course_metadata classes slots slot_professor professors
-all: info faculties courses course_units course_metadata course_unit_group
+# faculties -> course listings -> course units -> scrape metadata
+all: faculties courses course_units meta
 
 faculties:
 	scrapy crawl faculties
@@ -13,20 +13,19 @@ courses:
 course_units:
 	scrapy crawl course_units
 
-course_metadata:
-	scrapy crawl course_metadata
+# Records scrape provenance (year, timestamp, schema version) in meta.
+meta:
+	python ./scrapper/meta.py
 
-course_unit_group:
-	scrapy crawl course_unit_group
-
-info:
-	python ./scrapper/info.py
-
-class_vacancies:
-	scrapy crawl class_vacancies
-	@echo "Dumping vacancies..."
-	@python ./scripts/dump_vacancies.py
-	@echo "Vacancies dump completed!"
+# Scoped crawl for development: FEUP's course listing and a couple of
+# courses only, so a change can be verified without a full crawl.
+# Usage: make smoke COURSES=22841,10861
+COURSES ?= 22841,10861
+smoke:
+	scrapy crawl faculties
+	scrapy crawl courses -a faculty=feup
+	scrapy crawl course_units -a course_ids=$(COURSES)
+	python ./scrapper/meta.py
 
 dump:
 	@echo "Dumping files..."
@@ -37,11 +36,6 @@ upload:
 	@echo "Uploading files..."
 	@python ./scripts/upload.py
 	@echo "Upload completed!"
-
-convert_postgres:
-	@echo "Converting dump to postgres..."
-	@bash ./scripts/sqlite3-to-mysql.sh ./scripts/dump/data/dump_sqlite3.sql > ./scripts/dump/data/01_data.sql
-	@echo "Convertion completed!"
 
 clean:
 	@echo "Removing database.db"
