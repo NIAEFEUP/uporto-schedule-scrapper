@@ -48,6 +48,9 @@ class CourseSpider(scrapy.Spider):
 
     def start_requests(self):
         db = Database()
+        # Kept open for the crawl: parse failures mark the dump
+        # incomplete through it (see Database.mark_incomplete).
+        self.db = db
         db.cursor.execute("SELECT acronym FROM faculty")
         faculties = [row[0] for row in db.cursor.fetchall()]
         db.connection.close()
@@ -103,8 +106,13 @@ class CourseSpider(scrapy.Spider):
                 )
                 continue
 
+            # Store the absolute URL: the retry in parse_course uses it
+            # directly, because joining a relative listing href there
+            # would resolve it against the failed detail page -- the
+            # wrong faculty context.
             self.pending_links.setdefault(course_id, {})[
-                response.meta['faculty_id']] = (href, course_type)
+                response.meta['faculty_id']] = (
+                    response.urljoin(href), course_type)
 
             if course_id in self.claimed_courses:
                 continue
@@ -148,7 +156,7 @@ class CourseSpider(scrapy.Spider):
             self.claimed_courses.discard(course_id)
             links = self.pending_links.get(course_id, {})
             tried = self.attempted.setdefault(course_id, set())
-            for other_faculty_id, (other_href, other_type) in links.items():
+            for other_faculty_id, (other_url, other_type) in links.items():
                 if other_faculty_id == faculty_id or other_faculty_id in tried:
                     continue
                 self.claimed_courses.add(course_id)
@@ -157,7 +165,7 @@ class CourseSpider(scrapy.Spider):
                     "Course %s did not resolve under %s -- retrying under %s",
                     course_id, faculty_id, other_faculty_id)
                 yield scrapy.Request(
-                    url=response.urljoin(other_href),
+                    url=other_url,
                     meta={
                         'faculty_id': other_faculty_id,
                         'course_id': course_id,
@@ -168,6 +176,8 @@ class CourseSpider(scrapy.Spider):
                 return
             # No untried context is available yet; a later faculty listing
             # can still claim the course (claimed was discarded above).
+            # If none ever does, closed() records the held-back course as
+            # an incompleteness for meta.py to surface.
             self.logger.warning(
                 "Course %s did not resolve under %s -- links held back "
                 "until another faculty context resolves it",
@@ -186,6 +196,21 @@ class CourseSpider(scrapy.Spider):
                 course_id=course_id,
             )
         self.pending_links.pop(course_id, None)
+
+    def closed(self, reason):
+        """After the crawl: record every course that never resolved.
+
+        Their faculty links were held back, so the dump silently lacks
+        those courses -- meta.py refuses to stamp the run until the
+        operator inspects and clears the marker.
+        """
+        db = getattr(self, 'db', None)
+        if db is None:
+            return
+        for course_id, links in self.pending_links.items():
+            db.mark_incomplete(
+                "course {} never resolved (held-back faculty links: {})"
+                .format(course_id, ', '.join(sorted(links)) or 'none'))
 
     def parse_course_page(self, response):
         """Extract the Course from a cur_view page, or None when the page

@@ -11,6 +11,13 @@ from configparser import ConfigParser, ExtendedInterpolation
 # marker exists, and `make clean` removes it together with the database.
 FAILED_WRITE_MARKER = '.write_failed'
 
+# Marker file appended to whenever a data anomaly keeps an entity out of
+# the dump (an unresolvable course page, an occurrence page without a
+# stable id, a missing acronym or study-cycle row). The crawl can be
+# otherwise healthy, but the catalog is silently incomplete, so meta.py
+# refuses to stamp the run until the operator inspects and clears it.
+INCOMPLETE_MARKER = '.incomplete'
+
 
 # The v4 catalog schema: a database file missing any of these tables is a
 # legacy dump (or something else entirely) and must not be reused.
@@ -96,6 +103,22 @@ class Database:
     # -------------------------------------------------------------------------
     # Insert functions
     # -------------------------------------------------------------------------
+
+    def mark_incomplete(self, reason):
+        """Record a data anomaly that kept an entity out of the dump.
+
+        Guard skips are not write failures, but they leave the catalog
+        silently incomplete, so they are surfaced the same way: meta.py
+        refuses to stamp an incomplete run until the marker is deleted
+        after inspecting the crawl logs.
+        """
+        try:
+            marker = os.path.join(
+                os.path.dirname(self.database_file_path), INCOMPLETE_MARKER)
+            with open(marker, 'a') as handle:
+                handle.write(reason.strip() + '\n')
+        except OSError as e:
+            print("[ERR] - could not write the incomplete marker :: {}".format(e))
 
     def mark_failed_write(self):
         """Record that the crawl produced a row that could not be written.

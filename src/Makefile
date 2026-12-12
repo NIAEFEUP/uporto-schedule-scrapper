@@ -55,4 +55,4 @@ upload:
 
 clean:
 	@echo "Removing database.db"
-	@rm -f ./scrapper/database/dbs/database.db ./scrapper/database/dbs/.write_failed
+	@rm -f ./scrapper/database/dbs/database.db ./scrapper/database/dbs/.write_failed ./scrapper/database/dbs/.incomplete

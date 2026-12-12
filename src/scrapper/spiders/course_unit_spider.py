@@ -62,8 +62,13 @@ class CourseUnitSpider(scrapy.Spider):
                              errback=self.login_response_err)
 
     def login_response_err(self, failure):
-        print('Login failed. SIGARRA\'s response: error type 404;\nerror message "{}"'.format(failure))
-        print("Check your password")
+        # The login request itself failed (network error, 404). Fail at
+        # the cause instead of ending up with an empty crawl that only
+        # meta.py's zero-occurrence check would catch.
+        self.logger.error(
+            "Sigarra login request failed: %r -- check the credentials and "
+            "Sigarra availability", failure)
+        raise CloseSpider('sigarra login request failed')
 
     def check_login_response(self, response):
         """Check the response returned by a login request to see if we are
@@ -71,7 +76,16 @@ class CourseUnitSpider(scrapy.Spider):
         we can just check the status code.
         """
         if response.status == 200:
-            response_body = json.loads(response.body)
+            try:
+                response_body = json.loads(response.body)
+            except ValueError:
+                # A non-JSON body (an HTML error or proxy page, say):
+                # treat it as a rejected login, not an opaque decode
+                # error.
+                self.logger.error(
+                    "Sigarra login returned a non-JSON body -- treating it "
+                    "as a failed login")
+                raise CloseSpider('sigarra login failed')
             if response_body.get('authenticated'):
                 self.log("Successfully logged in. Let's start crawling!")
                 return self.courseRequests()
@@ -90,7 +104,10 @@ class CourseUnitSpider(scrapy.Spider):
 
     def courseRequests(self):
         print("Gathering course units")
+        # Kept open for the crawl: guard skips mark the dump incomplete
+        # through it (see Database.mark_incomplete).
         db = Database()
+        self.db = db
 
         sql = """
             SELECT course.id, course.year, faculty_course.faculty_id
@@ -100,7 +117,6 @@ class CourseUnitSpider(scrapy.Spider):
         """
         db.cursor.execute(sql)
         rows = db.cursor.fetchall()
-        db.connection.close()
 
         # A course can be offered by several faculties, but any
         # participating faculty's Sigarra serves its occurrence listing,
@@ -173,6 +189,9 @@ class CourseUnitSpider(scrapy.Spider):
         # "Outras ocorrências" option and the schedule searches).
         sigarra_uc_id = self.extract_sigarra_uc_id(response)
         if sigarra_uc_id is None:
+            self.db.mark_incomplete(
+                "occurrence {} ({}): no pv_ucurr_id on the page".format(
+                    course_unit_id, name))
             self.logger.warning(
                 "No pv_ucurr_id found on {} -- skipping".format(response.url))
             return
@@ -192,6 +211,9 @@ class CourseUnitSpider(scrapy.Spider):
         if acronym is None:
             # course_unit.acronym is NOT NULL: an Occurrence whose
             # CourseUnit failed to write would abort the tts ingest.
+            self.db.mark_incomplete(
+                "occurrence {} ({}): no acronym on the page".format(
+                    course_unit_id, name))
             self.logger.warning(
                 "Occurrence {} ({}) has no acronym -- skipping".format(
                     course_unit_id, name))
@@ -205,6 +227,9 @@ class CourseUnitSpider(scrapy.Spider):
         # with this course, which the tts model attributes to one owner).
         offering = self.extract_offering(response, course_unit_id)
         if offering is None:
+            self.db.mark_incomplete(
+                "occurrence {} ({}): no study-cycle row for course {}".format(
+                    course_unit_id, name, response.meta['course_id']))
             self.logger.warning(
                 "Occurrence {} ({}) has no study-cycle row for course {} "
                 "-- skipping".format(course_unit_id, name,

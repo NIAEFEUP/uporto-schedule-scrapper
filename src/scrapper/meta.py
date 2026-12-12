@@ -13,7 +13,7 @@ import sys
 from datetime import datetime, timezone
 from os import path
 
-from database.Database import Database, FAILED_WRITE_MARKER
+from database.Database import Database, FAILED_WRITE_MARKER, INCOMPLETE_MARKER
 from settings import CONFIG, YEAR
 from utils.DateUtils import get_scrapper_year
 
@@ -33,6 +33,26 @@ def write_meta():
                   "(see the crawl logs, marker: {}). Refusing to record "
                   "scrape metadata -- fix the crawl and rerun, or 'make "
                   "clean' to start over.".format(marker))
+            sys.exit(1)
+
+        incomplete = path.join(
+            path.dirname(db.database_file_path), INCOMPLETE_MARKER)
+        try:
+            with open(incomplete) as handle:
+                reasons = [line.strip() for line in handle if line.strip()]
+        except FileNotFoundError:
+            reasons = []
+        if reasons:
+            print("[ERR] - the last crawl skipped {} entities with data "
+                  "anomalies -- the catalog is incomplete:".format(
+                      len(reasons)))
+            for reason in reasons[:10]:
+                print("       - {}".format(reason))
+            if len(reasons) > 10:
+                print("       ... and {} more".format(len(reasons) - 10))
+            print("Refusing to record scrape metadata. Inspect the crawl "
+                  "warnings, fix or accept them, and delete {} to stamp "
+                  "the run anyway.".format(incomplete))
             sys.exit(1)
 
         occurrences = db.cursor.execute(
