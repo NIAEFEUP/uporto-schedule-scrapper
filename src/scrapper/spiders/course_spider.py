@@ -48,8 +48,8 @@ class CourseSpider(scrapy.Spider):
 
     def start_requests(self):
         db = Database()
-        # Kept open for the crawl: parse failures mark the dump
-        # incomplete through it (see Database.mark_incomplete).
+        # The object is kept for closed(), which needs only
+        # database_file_path; the connection is closed after the SELECT.
         self.db = db
         db.cursor.execute("SELECT acronym FROM faculty")
         faculties = [row[0] for row in db.cursor.fetchall()]
@@ -128,6 +128,7 @@ class CourseSpider(scrapy.Spider):
                     'course_type': course_type,
                 },
                 callback=self.parse_course,
+                errback=self.errback_course,
             )
 
     def get_acronym(self, response):
@@ -139,6 +140,58 @@ class CourseSpider(scrapy.Spider):
                 return clean_text(value)
         return None
 
+    def errback_course(self, failure):
+        """A course-detail request exhausted its retries.
+
+        No response will reach parse_course, so the claim must be
+        released here too -- otherwise the course stays claimed and no
+        later faculty context can recover it.
+        """
+        meta = getattr(failure.request, 'meta', {})
+        course_id = meta.get('course_id')
+        faculty_id = meta.get('faculty_id')
+        if course_id is None:
+            return
+        self.logger.warning(
+            "Course %s detail download failed under %s: %r",
+            course_id, faculty_id, failure.value)
+        yield from self.retry_course(course_id, faculty_id)
+
+    def retry_course(self, course_id, faculty_id):
+        """Schedule the next untried faculty context for a failed course.
+
+        Yields the retry request, or nothing when no untried context is
+        available yet: a later faculty listing can still claim the course
+        (the claim was discarded by the caller), and closed() reports the
+        course if none ever does.
+        """
+        self.claimed_courses.discard(course_id)
+        links = self.pending_links.get(course_id, {})
+        tried = self.attempted.setdefault(course_id, set())
+        for other_faculty_id, (other_url, other_type) in links.items():
+            if other_faculty_id == faculty_id or other_faculty_id in tried:
+                continue
+            self.claimed_courses.add(course_id)
+            tried.add(other_faculty_id)
+            self.logger.warning(
+                "Course %s did not resolve under %s -- retrying under %s",
+                course_id, faculty_id, other_faculty_id)
+            yield scrapy.Request(
+                url=other_url,
+                meta={
+                    'faculty_id': other_faculty_id,
+                    'course_id': course_id,
+                    'course_type': other_type,
+                },
+                callback=self.parse_course,
+                errback=self.errback_course,
+            )
+            return
+        self.logger.warning(
+            "Course %s did not resolve under %s -- links held back "
+            "until another faculty context resolves it",
+            course_id, faculty_id)
+
     def parse_course(self, response):
         course = self.parse_course_page(response)
         course_id = response.meta['course_id']
@@ -149,39 +202,7 @@ class CourseSpider(scrapy.Spider):
             # discovered links stay in pending_links: an orphan
             # faculty_course row would abort the tts ingest, so links are
             # only written if some faculty context resolves the course.
-            # Retry the detail from the next untried faculty context --
-            # listings that arrived before this failure never had the
-            # chance to schedule their own request -- and if that context
-            # fails too, its own handler retries the next one.
-            self.claimed_courses.discard(course_id)
-            links = self.pending_links.get(course_id, {})
-            tried = self.attempted.setdefault(course_id, set())
-            for other_faculty_id, (other_url, other_type) in links.items():
-                if other_faculty_id == faculty_id or other_faculty_id in tried:
-                    continue
-                self.claimed_courses.add(course_id)
-                tried.add(other_faculty_id)
-                self.logger.warning(
-                    "Course %s did not resolve under %s -- retrying under %s",
-                    course_id, faculty_id, other_faculty_id)
-                yield scrapy.Request(
-                    url=other_url,
-                    meta={
-                        'faculty_id': other_faculty_id,
-                        'course_id': course_id,
-                        'course_type': other_type,
-                    },
-                    callback=self.parse_course,
-                )
-                return
-            # No untried context is available yet; a later faculty listing
-            # can still claim the course (claimed was discarded above).
-            # If none ever does, closed() records the held-back course as
-            # an incompleteness for meta.py to surface.
-            self.logger.warning(
-                "Course %s did not resolve under %s -- links held back "
-                "until another faculty context resolves it",
-                course_id, faculty_id)
+            yield from self.retry_course(course_id, faculty_id)
             return
 
         yield course

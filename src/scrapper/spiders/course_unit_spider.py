@@ -45,6 +45,14 @@ class CourseUnitSpider(scrapy.Spider):
         # context fails to claim the page, another course's pending
         # request still can.
         self.scheduled_pairs = set()
+        # Occurrence ids seen in any listing, ids written by any context,
+        # and ids legitimately skipped ('SP': no edition this year). The
+        # difference scheduled - written - skipped is what closed()
+        # reports: an occurrence silently missing from the dump, no
+        # matter which context failed or in what order.
+        self.scheduled_occurrences = set()
+        self.written_occurrences = set()
+        self.skipped_occurrences = set()
 
     def format_login_url(self):
         return '{}?{}'.format(self.login_page_base, urlencode({
@@ -86,10 +94,12 @@ class CourseUnitSpider(scrapy.Spider):
                     "Sigarra login returned a non-JSON body -- treating it "
                     "as a failed login")
                 raise CloseSpider('sigarra login failed')
-            if response_body.get('authenticated'):
+            if isinstance(response_body, dict) and response_body.get('authenticated'):
                 self.log("Successfully logged in. Let's start crawling!")
                 return self.courseRequests()
-            authenticated = response_body.get('authenticated')
+            authenticated = (
+                response_body.get('authenticated')
+                if isinstance(response_body, dict) else response_body)
         else:
             authenticated = None
 
@@ -104,8 +114,8 @@ class CourseUnitSpider(scrapy.Spider):
 
     def courseRequests(self):
         print("Gathering course units")
-        # Kept open for the crawl: guard skips mark the dump incomplete
-        # through it (see Database.mark_incomplete).
+        # The object is kept for mark_incomplete, which only needs
+        # database_file_path; the connection is closed after the SELECT.
         db = Database()
         self.db = db
 
@@ -117,6 +127,7 @@ class CourseUnitSpider(scrapy.Spider):
         """
         db.cursor.execute(sql)
         rows = db.cursor.fetchall()
+        db.connection.close()
 
         # A course can be offered by several faculties, but any
         # participating faculty's Sigarra serves its occurrence listing,
@@ -164,6 +175,7 @@ class CourseUnitSpider(scrapy.Spider):
                 # Already scheduled through this course's listing.
                 continue
             self.scheduled_pairs.add(pair)
+            self.scheduled_occurrences.add(course_unit_id)
 
             yield scrapy.http.Request(
                 url=response.urljoin(href),
@@ -172,16 +184,36 @@ class CourseUnitSpider(scrapy.Spider):
 
     def extractCourseUnitInfo(self, response):
         course_unit_id = query_param(response.url, 'pv_ocorrencia_id')
-
-        if course_unit_id in self.visited_occurrences:
-            # Another course context already claimed this occurrence.
-            return
+        course_id = response.meta['course_id']
 
         name = clean_text(response.xpath(
             'string(//div[@id="conteudoinner"]/h1[2])').get())
         # Checks if the course unit page is valid.
         # If name == 'Sem Resultados', then it is not.
-        if not name or name == 'Sem Resultados':
+        page_valid = bool(name) and name != 'Sem Resultados'
+
+        if course_unit_id in self.visited_occurrences:
+            # Another course context already wrote this occurrence from
+            # this same page. The occurrence is in the dump, but THIS
+            # course's plan row may still be missing -- a per-course gap
+            # recorded regardless of which context claimed the page
+            # first, so the marker does not depend on request order.
+            if page_valid:
+                if self.extract_offering(response, course_unit_id) is None:
+                    self.db.mark_incomplete(
+                        "course_unit for course {} at occurrence {} ({}): no "
+                        "valid study-cycle row".format(
+                            course_id, course_unit_id, name))
+            return
+
+        # The occurrence-level guards below never write the occurrence.
+        # They do not mark the dump incomplete directly: another course
+        # context may still claim the same page, and closed() reports
+        # only occurrences no context managed to write.
+        if not page_valid:
+            self.logger.warning(
+                "Occurrence %s is not a valid course-unit page -- no context "
+                "can write it", course_unit_id)
             return
 
         # Sigarra's stable course-unit id. It never shows up in the page
@@ -189,34 +221,35 @@ class CourseUnitSpider(scrapy.Spider):
         # "Outras ocorrências" option and the schedule searches).
         sigarra_uc_id = self.extract_sigarra_uc_id(response)
         if sigarra_uc_id is None:
-            self.db.mark_incomplete(
-                "occurrence {} ({}): no pv_ucurr_id on the page".format(
-                    course_unit_id, name))
             self.logger.warning(
-                "No pv_ucurr_id found on {} -- skipping".format(response.url))
+                "No usable pv_ucurr_id found on %s -- no context can write "
+                "occurrence %s", response.url, course_unit_id)
             return
 
         # Occurrence header, e.g. 'Ocorrência: 2026/2027 - 1S'.
         year, period = parse_occurrence_period(
             response.css('#conteudoinner > h2::text').extract_first())
+        if year is None:
+            self.logger.warning(
+                "Occurrence %s has a malformed header (%r) -- no context can "
+                "write it", course_unit_id, period)
+            return
         semester = semester_from_period(period)
-        if year is None or semester is None:
-            # 'SP' and friends: the unit has no edition this year.
+        if semester is None:
+            # 'SP': no edition this year. Legitimate, not an anomaly.
+            self.skipped_occurrences.add(course_unit_id)
             self.logger.info(
-                "Occurrence {} has no running edition ({!r}) -- skipping".format(
-                    course_unit_id, period))
+                "Occurrence %s has no running edition (%r) -- skipping",
+                course_unit_id, period)
             return
 
         acronym = self.extract_acronym(response)
         if acronym is None:
             # course_unit.acronym is NOT NULL: an Occurrence whose
             # CourseUnit failed to write would abort the tts ingest.
-            self.db.mark_incomplete(
-                "occurrence {} ({}): no acronym on the page".format(
-                    course_unit_id, name))
             self.logger.warning(
-                "Occurrence {} ({}) has no acronym -- skipping".format(
-                    course_unit_id, name))
+                "Occurrence %s (%s) has no acronym -- no context can write "
+                "it", course_unit_id, name)
             return
 
         # The crawling course's own row in the study-cycle table carries
@@ -227,24 +260,21 @@ class CourseUnitSpider(scrapy.Spider):
         # with this course, which the tts model attributes to one owner).
         offering = self.extract_offering(response, course_unit_id)
         if offering is None:
+            # Real per-course gap: the occurrence may still be written by
+            # another course, but this course's unit is missing.
             self.db.mark_incomplete(
-                "occurrence {} ({}): no study-cycle row for course {}".format(
-                    course_unit_id, name, response.meta['course_id']))
-            self.logger.warning(
-                "Occurrence {} ({}) has no study-cycle row for course {} "
-                "-- skipping".format(course_unit_id, name,
-                                     response.meta['course_id']))
+                "course_unit for course {} at occurrence {} ({}): no valid "
+                "study-cycle row".format(course_id, course_unit_id, name))
             return
         course_unit_year, ects = offering
 
         # Every guard passed: this course context claims the occurrence,
-        # and the pair below is written together. If any guard above had
-        # failed, another course's pending request for the same
-        # occurrence could still claim it.
+        # and the pair below is written together.
         self.visited_occurrences.add(course_unit_id)
+        self.written_occurrences.add(course_unit_id)
 
         yield CourseUnit(
-            course_id=response.meta['course_id'],
+            course_id=course_id,
             sigarra_uc_id=sigarra_uc_id,
             acronym=acronym,
             name=name,
@@ -255,12 +285,34 @@ class CourseUnitSpider(scrapy.Spider):
         yield Occurrence(
             id=int(course_unit_id),
             year=year,
-            course_id=response.meta['course_id'],
+            course_id=course_id,
             sigarra_uc_id=sigarra_uc_id,
             ects=ects,
             url=response.url,
             hash='',
         )
+
+    def closed(self, reason):
+        """After the crawl: report occurrences no context managed to write.
+
+        Page-level guards never write anything, but a later course
+        context can still claim the same page, so the judgment belongs
+        here, once every request has run -- and it is silent for the
+        legitimate 'SP' skips.
+        """
+        db = getattr(self, 'db', None)
+        if db is None:
+            return
+        missing = (
+            self.scheduled_occurrences
+            - self.written_occurrences
+            - self.skipped_occurrences
+        )
+        for course_unit_id in sorted(missing):
+            db.mark_incomplete(
+                "occurrence {} was listed but no course context could write "
+                "it (see the crawl warnings for the guard that skipped it)"
+                .format(course_unit_id))
 
     def extract_sigarra_uc_id(self, response):
         """Sigarra's stable course-unit id, from the occurrence page.
@@ -289,7 +341,11 @@ class CourseUnitSpider(scrapy.Spider):
         if len(set(ids)) == 1:
             return ids[0]
 
-        primary = None
+        # Several distinct ids on one page: only the authoritative
+        # "Outras ocorrências" (ficha_uc_list) link is trusted. Without
+        # it, the identity key would be a guess, so refuse -- the
+        # occurrence is reported as unwritten by closed() instead of
+        # letting a wrong id corrupt the catalog.
         for href in response.xpath(
                 '//a[contains(@href, "ucurr_geral.ficha_uc_list")]/@href').extract():
             value = query_param(href, 'pv_ucurr_id')
@@ -298,12 +354,13 @@ class CourseUnitSpider(scrapy.Spider):
                 break
             except (TypeError, ValueError):
                 continue
+        else:
+            primary = None
 
-        chosen = primary if primary is not None else ids[0]
         self.logger.warning(
-            "%s carries multiple pv_ucurr_id values %s -- using %s",
-            response.url, sorted(set(ids)), chosen)
-        return chosen
+            "%s carries multiple pv_ucurr_id values %s (authoritative link: "
+            "%s)", response.url, sorted(set(ids)), primary)
+        return primary
 
     def extract_acronym(self, response):
         for label in ('Sigla', 'Acronym'):
