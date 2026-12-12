@@ -25,7 +25,13 @@ _OCCURRENCE_RE = re.compile(
 _SEMESTER_BY_PERIOD = {
     "1S": 1, "1T": 1, "2T": 1,
     "2S": 2, "3T": 2, "4T": 2,
-    # Annual units emit a single row, pinned to semester 1.
+    # Annual units emit a single row, pinned to semester 1. Accepted
+    # product decision (review on NIAEFEUP/uporto-schedule-scrapper#155):
+    # the tts CourseUnit.semester column is a 1|2 scalar and Occurrence's
+    # (id, year) PK forbids two rows per annual unit, and the pre-v4
+    # extractor already collapsed annual units to one row -- so annual
+    # UCs appear in the semester-1 view only, as they always have. A
+    # per-semester representation would be a tts contract change.
     "A": 1,
 }
 

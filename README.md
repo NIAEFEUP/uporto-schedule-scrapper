@@ -129,6 +129,12 @@ source:
 - course units are keyed by Sigarra's stable course-unit id (`pv_ucurr_id`),
   so a unit shared by several courses is recognizably the same subject
 - an occurrence page listing several courses belongs to its responsible course
+- annual units (`A`) emit a single row pinned to semester 1 — an accepted
+  product decision: the tts `CourseUnit.semester` column is a 1|2 scalar and
+  `Occurrence`'s `(id, year)` key forbids two rows per annual unit, exactly as
+  the pre-v4 extractor already collapsed them. Annual UCs therefore appear in
+  the semester-1 view only; representing them per semester would be a tts
+  contract change, not a scraper one.
 
 ## :triangular_ruler: Database design
 
