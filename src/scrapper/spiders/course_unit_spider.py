@@ -236,11 +236,20 @@ class CourseUnitSpider(scrapy.Spider):
             return
         semester = semester_from_period(period)
         if semester is None:
-            # 'SP': no edition this year. Legitimate, not an anomaly.
-            self.skipped_occurrences.add(course_unit_id)
-            self.logger.info(
-                "Occurrence %s has no running edition (%r) -- skipping",
-                course_unit_id, period)
+            if period == 'SP':
+                # 'SP': no edition this year. The only legitimate
+                # non-edition marker -- not an anomaly.
+                self.skipped_occurrences.add(course_unit_id)
+                self.logger.info(
+                    "Occurrence %s has no running edition (%r) -- skipping",
+                    course_unit_id, period)
+                return
+            # Any other unsupported period is unexpected: leave it out of
+            # skipped_occurrences so closed() reports the missing
+            # occurrence instead of hiding it.
+            self.logger.warning(
+                "Occurrence %s has an unsupported period (%r) -- no context "
+                "can write it", course_unit_id, period)
             return
 
         acronym = self.extract_acronym(response)
