@@ -1,6 +1,12 @@
 # University of Porto Scrapper - *UPS!*
 
-Python solution to extract the courses schedules from the different Faculties of University of Porto.
+Python solution to extract the university course catalog — faculties, courses,
+course units and their yearly occurrences — from the different Faculties of
+University of Porto.
+
+The resulting SQLite dump is the catalog source for the
+[tts](https://github.com/NIAEFEUP/tts) backend
+([tts#1007](https://github.com/NIAEFEUP/tts/issues/1007)).
 
 ## Requirements
 
@@ -50,7 +56,11 @@ TTS_SCRAPY_PASSWORD=password
 
 ### :dash: Run
 
-- Gathering data:
+- Gathering data (faculties, then each faculty's course listings, then the
+  course units offered by each course, then scrape metadata). Both `make` and
+  `make smoke` rebuild the database from scratch first, so the dump always
+  reflects exactly the last crawl — rows that disappeared from Sigarra never
+  linger:
 
 ```bash
 docker-compose run scrapper make
@@ -58,11 +68,22 @@ docker-compose run scrapper make
 cd ./src && make
 ```
 
+- Scoped crawl for development — FEUP's listing and the FEUP trio (L.EIC,
+  M.EIC, MESW; the committed tts fixture's scope) only:
+
+```bash
+cd ./src && make smoke COURSES=22841,22862,10861
+```
+
+> Upgrading from the pre-v4 scraper? Delete the old `database.db` once
+> (`make clean`). The new schema is not compatible, and the scraper now
+> refuses to run against a legacy dump.
+
 - Dumping data:
 
 ```bash
 docker-compose run scrapper make dump
-# or 
+# or
 cd ./src && make dump
 ```
 
@@ -70,7 +91,7 @@ cd ./src && make dump
 
 ```bash
 docker-compose run scrapper make upload
-# or 
+# or
 cd ./src && make upload
 ```
 
@@ -80,6 +101,86 @@ cd ./src && make upload
 docker-compose run scrapper make clean
 # or
 cd ./src && make clean
+```
+
+## :outbox_tray: Delivering the catalog to tts
+
+`./src/scrapper/database/dbs/database.db` is the artifact tts consumes.
+
+1. Copy it to the tts repository root as `database.db`.
+2. In tts, from the backend workspace (the commands are registered in
+   `apps/backend/package.json`, not the root), validate the dump first, then
+   upsert the catalog (non-destructive, safe to run against any host,
+   including production):
+
+```bash
+cd apps/backend
+bun run catalog:ingest --dry-run
+bun run catalog:ingest
+```
+
+The tts ingest trusts the dump, so the spiders enforce every guarantee at the
+source:
+
+- `ects` is always numeric — comma decimals (`4,5`) are parsed while scraping
+- `course_unit_year` is always present and within 1..6
+- `course_type` is one of Sigarra's degree-cycle codes: `L`, `MI`, `M` or `D`
+- text columns carry no stray whitespace
+- course units are keyed by Sigarra's stable course-unit id (`pv_ucurr_id`),
+  so a unit shared by several courses is recognizably the same subject
+- an occurrence page listing several courses belongs to its responsible course
+- annual units (`A`) emit a single row pinned to semester 1 — an accepted
+  product decision: the tts `CourseUnit.semester` column is a 1|2 scalar and
+  `Occurrence`'s `(id, year)` key forbids two rows per annual unit, exactly as
+  the pre-v4 extractor already collapsed them. Annual UCs therefore appear in
+  the semester-1 view only; representing them per semester would be a tts
+  contract change, not a scraper one.
+
+## :triangular_ruler: Database design
+
+Editable source: [`docs/schema.drawio`](./docs/schema.drawio) — after editing
+it, export `docs/schema.4.0.png` from the drawio app.
+
+```mermaid
+erDiagram
+    faculty ||--o{ faculty_course : offers
+    course ||--o{ faculty_course : "listed on"
+    course ||--o{ course_unit : includes
+    course_unit ||--o{ occurrence : "runs as"
+
+    faculty {
+        varchar acronym PK
+        text name
+    }
+    course {
+        int id PK "Sigarra pv_curso_id"
+        varchar acronym
+        varchar name
+        varchar course_type "L | MI | M | D"
+        int year "academic year"
+        varchar url
+    }
+    faculty_course {
+        varchar faculty_id PK "FK faculty.acronym"
+        int course_id PK "FK course.id"
+    }
+    course_unit {
+        int course_id PK "FK course.id"
+        int sigarra_uc_id PK "Sigarra pv_ucurr_id"
+        varchar acronym
+        varchar name
+        smallint semester "1 | 2"
+        smallint course_unit_year "1..6"
+    }
+    occurrence {
+        int id PK "Sigarra pv_ocorrencia_id"
+        int year PK
+        int course_id FK
+        int sigarra_uc_id FK
+        float ects
+        varchar url
+        varchar hash
+    }
 ```
 
 ## :mag: Inspect
@@ -96,10 +197,6 @@ root@00723f950c71:/scrapper# scrapy shell "https://sigarra.up.pt/fcnaup/pt/cur_g
 63480
 >>> response.xpath('//*[@id="anos_curr_div"]/div').extract()
 ```
-
-## :triangular_ruler: Database design
-
-![Image](./docs/schema.3.0.png)
 
 ## :page_with_curl: More information
 

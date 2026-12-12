@@ -1,16 +1,21 @@
 # -*- coding: utf-8 -*-
 
-# Define your item pipelines here
+# Define here the item pipelines: one per scraped item type, each writing
+# its rows with INSERT OR REPLACE so re-crawls are idempotent.
 #
 # Don't forget to add your pipeline to the ITEM_PIPELINES setting
 # See: http://doc.scrapy.org/en/latest/topics/item-pipeline.html
-from . import items
+
 from configparser import ConfigParser, ExtendedInterpolation
+
+import sqlite3
+
+from . import items
 from .database.Database import Database
 from tqdm import tqdm
 
 
-class MySQLPipeline():
+class BasePipeline:
     def __init__(self):
         self.open_config()
         self.db = Database()
@@ -23,15 +28,39 @@ class MySQLPipeline():
 
     def open_config(self):
         """
-        Reads and saves the configuration file. 
+        Reads and saves the configuration file.
         """
         config_file = "./config.ini"
         self.config = ConfigParser(interpolation=ExtendedInterpolation())
         self.config.read(config_file)
 
+    def write(self, item, spider):
+        """Write one row; returns False after logging and closing the
+        crawl on failure.
+
+        A dump with silently missing rows would abort the tts ingest, so
+        a failed write stops the crawl instead of limping on. CloseSpider
+        raised from a pipeline is only logged as an item_error in
+        Scrapy 2.9, so the crawl is closed through the engine instead.
+        """
+        try:
+            self.db.insert(self.table_name, item)
+            return True
+        except sqlite3.Error as e:
+            spider.logger.error(
+                "Write failed for %s %s :: %s -- stopping the crawl",
+                self.table_name, dict(item), e)
+            # Stopping the crawl does not make the scrapy command fail,
+            # so leave the marker meta.py checks before stamping the run.
+            self.db.mark_failed_write()
+            spider.crawler.engine.close_spider(
+                spider,
+                'catalog write failed for {}'.format(self.table_name))
+            return False
+
     def process_item(self, item, spider):
         self.process_pbar()
-        self.db.insert(self.table_name, item)
+        self.write(item, spider)
         return item
 
     # -------------------------------------------------------------------------
@@ -74,14 +103,14 @@ class MySQLPipeline():
             self.update_pbar()
             self.close_pbar()
 
-# -------------------------------------------------------------------------
-# Pipelines
-# -------------------------------------------------------------------------
+    # -------------------------------------------------------------------------
+    # Pipelines
+    # -------------------------------------------------------------------------
 
 
-class FacultyPipeline(MySQLPipeline):
+class FacultyPipeline(BasePipeline):
     def __init__(self):
-        MySQLPipeline.__init__(self)
+        BasePipeline.__init__(self)
         self.expected_num = int(self.config['statistics']['num_faculties'])
         self.table_name = 'faculty'
 
@@ -91,9 +120,9 @@ class FacultyPipeline(MySQLPipeline):
         return item
 
 
-class CoursePipeline(MySQLPipeline):
+class CoursePipeline(BasePipeline):
     def __init__(self):
-        MySQLPipeline.__init__(self)
+        BasePipeline.__init__(self)
         self.expected_num = int(self.config['statistics']['num_courses'])
         self.table_name = 'course'
 
@@ -103,52 +132,58 @@ class CoursePipeline(MySQLPipeline):
         return item
 
 
-class CourseUnitPipeline(MySQLPipeline):
+class FacultyCoursePipeline(BasePipeline):
     def __init__(self):
-        MySQLPipeline.__init__(self)
+        BasePipeline.__init__(self)
+        self.expected_num = int(
+            self.config['statistics']['num_faculty_course'])
+        self.table_name = 'faculty_course'
+
+    def process_item(self, item, spider):
+        if isinstance(item, items.FacultyCourse):
+            super().process_item(item, spider)
+        return item
+
+
+class CourseUnitPipeline(BasePipeline):
+    def __init__(self):
+        BasePipeline.__init__(self)
         self.expected_num = int(self.config['statistics']['num_course_units'])
         self.table_name = 'course_unit'
 
     def process_item(self, item, spider):
         if isinstance(item, items.CourseUnit):
-            super().process_item(item, spider)
+            self.process_pbar()
+            if not self.write(item, spider):
+                # The Occurrence for this (course, uc) pair must never be
+                # written orphaned -- the tts ingest aborts on occurrences
+                # without their unit -- so record the failure for the
+                # occurrence pipeline to honor.
+                failed = getattr(spider, 'failed_units', None)
+                if failed is None:
+                    failed = set()
+                    spider.failed_units = failed
+                failed.add((item['course_id'], item['sigarra_uc_id']))
         return item
 
 
-class CourseMetadataPipeline(MySQLPipeline):
+class OccurrencePipeline(BasePipeline):
     def __init__(self):
-        MySQLPipeline.__init__(self)
-        self.expected_num = int(
-            self.config['statistics']['num_course_metadata'])
-        self.table_name = 'course_metadata'
+        BasePipeline.__init__(self)
+        self.expected_num = int(self.config['statistics']['num_occurrences'])
+        self.table_name = 'occurrence'
 
     def process_item(self, item, spider):
-        if isinstance(item, items.CourseMetadata):
-            super().process_item(item, spider)
+        if isinstance(item, items.Occurrence):
+            failed = getattr(spider, 'failed_units', None)
+            if failed is not None and \
+                    (item['course_id'], item['sigarra_uc_id']) in failed:
+                # Its CourseUnit write failed: the pair stays out of the
+                # dump together instead of leaving an orphan occurrence.
+                spider.logger.error(
+                    "Skipping occurrence %s/%s: its course unit failed to "
+                    "write", item['id'], item['year'])
+                return item
+            self.process_pbar()
+            self.write(item, spider)
         return item
-
-class CourseGroupPipeline(MySQLPipeline):
-    def __init__(self):
-        MySQLPipeline.__init__(self)
-        self.expected_num = int(self.config['statistics']['num_course_groups'])
-        self.table_name = 'course_group'
-
-    def process_item(self, item, spider):
-        if isinstance(item, items.CourseGroup):
-            print("CG PROCESS")
-            super().process_item(item, spider)
-        return item
-
-
-class CourseUnitGroupPipeline(MySQLPipeline):
-    def __init__(self):
-        MySQLPipeline.__init__(self)
-        self.expected_num = int(self.config['statistics']['num_course_unit_course_group'])
-        self.table_name = 'course_unit_course_group'
-
-    def process_item(self, item, spider):
-        if isinstance(item, items.CourseUnitGroup):
-            print("CourseUnitGroup PROCESS")
-            super().process_item(item, spider)
-        return item
-
