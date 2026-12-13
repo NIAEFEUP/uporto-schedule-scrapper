@@ -82,7 +82,11 @@ ITEM_PIPELINES = {
     'scrapper.pipelines.OccurrencePipeline': 500,
 }
 
-DOWNLOAD_DELAY = 2
+# Sigarra's robots.txt asks for Crawl-delay: 3. Scrapy 2.9 does not honor
+# Crawl-delay automatically, so the value is set explicitly here: a full
+# crawl is a once-a-semester job, and matching their stated limit costs
+# a couple of hours against an overnight run.
+DOWNLOAD_DELAY = 3
 
 # Enable and configure the AutoThrottle extension (disabled by default)
 # See http://doc.scrapy.org/en/latest/topics/autothrottle.html
