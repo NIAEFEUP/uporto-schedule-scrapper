@@ -53,6 +53,10 @@ class CourseUnitSpider(scrapy.Spider):
         self.scheduled_occurrences = set()
         self.written_occurrences = set()
         self.skipped_occurrences = set()
+        # Occurrences whose page is Sigarra's 'Sem Resultados' (listed for
+        # the year but with no public data). A normal state, skipped like
+        # the pre-v4 scraper did; counted for the closing summary.
+        self.empty_occurrences = set()
 
     def format_login_url(self):
         return '{}?{}'.format(self.login_page_base, urlencode({
@@ -211,9 +215,14 @@ class CourseUnitSpider(scrapy.Spider):
         # context may still claim the same page, and closed() reports
         # only occurrences no context managed to write.
         if not page_valid:
-            self.logger.warning(
-                "Occurrence %s is not a valid course-unit page -- no context "
-                "can write it", course_unit_id)
+            # 'Sem Resultados' / no heading: Sigarra's normal no-data
+            # state for a listed occurrence (the pre-v4 scraper skipped
+            # these silently). Not an anomaly -- nothing could be
+            # ingested from the page.
+            self.empty_occurrences.add(course_unit_id)
+            self.skipped_occurrences.add(course_unit_id)
+            self.logger.info(
+                "Occurrence %s has no results page -- skipping", course_unit_id)
             return
 
         # Sigarra's stable course-unit id. It never shows up in the page
@@ -312,6 +321,10 @@ class CourseUnitSpider(scrapy.Spider):
         db = getattr(self, 'db', None)
         if db is None:
             return
+        if self.empty_occurrences:
+            self.logger.info(
+                "%d occurrence pages had no results (Sem Resultados) and were "
+                "skipped", len(self.empty_occurrences))
         missing = (
             self.scheduled_occurrences
             - self.written_occurrences
