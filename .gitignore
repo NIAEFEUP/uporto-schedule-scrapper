@@ -105,6 +105,10 @@ uporto-timetable-scrapper/
 *.db
 mysql/data
 
+# crawler run-state markers (write failures / incomplete catalogs)
+.write_failed
+.incomplete
+
 
 node_modules/
 

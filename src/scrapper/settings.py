@@ -16,11 +16,9 @@ CONFIG = {
     **os.environ,  # override loaded values with environment variables
 }
 
-PROD = 'PROD'
 YEAR = 'TTS_SCRAPY_YEAR'
 USERNAME = 'TTS_SCRAPY_USER'
 PASSWORD = 'TTS_SCRAPY_PASSWORD'
-VACANCY_COURSES = 'TTT_VACANCY_COURSES'
 BOT_NAME = 'scrapper'
 
 SPIDER_MODULES = ['scrapper.spiders']
@@ -77,15 +75,18 @@ CONCURRENT_REQUESTS_PER_DOMAIN = 1
 # Configure item pipelines
 # See http://scrapy.readthedocs.org/en/latest/topics/item-pipeline.html
 ITEM_PIPELINES = {
-    'scrapper.pipelines.FacultyPipeline': 0,
-    'scrapper.pipelines.CoursePipeline': 0,
-    'scrapper.pipelines.CourseMetadataPipeline': 0,
-    'scrapper.pipelines.CourseUnitPipeline': 0,
-    'scrapper.pipelines.CourseGroupPipeline': 0,
-    'scrapper.pipelines.CourseUnitGroupPipeline': 0,
+    'scrapper.pipelines.FacultyPipeline': 100,
+    'scrapper.pipelines.CoursePipeline': 200,
+    'scrapper.pipelines.FacultyCoursePipeline': 300,
+    'scrapper.pipelines.CourseUnitPipeline': 400,
+    'scrapper.pipelines.OccurrencePipeline': 500,
 }
 
-DOWNLOAD_DELAY = 2
+# Sigarra's robots.txt asks for Crawl-delay: 3. Scrapy 2.9 does not honor
+# Crawl-delay automatically, so the value is set explicitly here: a full
+# crawl is a once-a-semester job, and matching their stated limit costs
+# a couple of hours against an overnight run.
+DOWNLOAD_DELAY = 3
 
 # Enable and configure the AutoThrottle extension (disabled by default)
 # See http://doc.scrapy.org/en/latest/topics/autothrottle.html
