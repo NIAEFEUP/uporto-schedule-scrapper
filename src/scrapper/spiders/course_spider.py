@@ -38,6 +38,11 @@ class CourseSpider(scrapy.Spider):
         # Faculty contexts whose detail request was already attempted per
         # course, so a failing context is never retried in a loop.
         self.attempted = {}
+        # Courses whose detail could not be downloaded at all (network or
+        # HTTP failure). Only these are anomalies: a 200 page without an
+        # acronym is Sigarra's normal "not offered this year" case and is
+        # skipped silently, as the pre-v4 scraper did.
+        self.download_failures = set()
         logging.getLogger('scrapy').propagate = False
 
     def get_year(self):
@@ -152,6 +157,7 @@ class CourseSpider(scrapy.Spider):
         faculty_id = meta.get('faculty_id')
         if course_id is None:
             return
+        self.download_failures.add(course_id)
         self.logger.warning(
             "Course %s detail download failed under %s: %r",
             course_id, faculty_id, failure.value)
@@ -198,16 +204,22 @@ class CourseSpider(scrapy.Spider):
         faculty_id = response.meta['faculty_id']
 
         if course is None:
-            # The page redirects, or carries no acronym or no name. The
-            # discovered links stay in pending_links: an orphan
-            # faculty_course row would abort the tts ingest, so links are
-            # only written if some faculty context resolves the course.
+            if response.status != 200:
+                # A response we cannot use (e.g. 503 after retries).
+                self.download_failures.add(course_id)
+            else:
+                # 200 but no acronym/name: Sigarra's "not offered this
+                # year" case. Legitimate skip; no anomaly.
+                self.logger.info(
+                    "Course %s has no acronym or name under %s -- skipping "
+                    "(not offered this year)", course_id, faculty_id)
             yield from self.retry_course(course_id, faculty_id)
             return
 
         yield course
 
         self.resolved_courses.add(course_id)
+        self.download_failures.discard(course_id)
         # The course now exists: every participating faculty's link is a
         # real offering, so write them all -- including contexts whose own
         # detail attempt failed.
@@ -219,27 +231,32 @@ class CourseSpider(scrapy.Spider):
         self.pending_links.pop(course_id, None)
 
     def closed(self, reason):
-        """After the crawl: record every course that never resolved.
+        """After the crawl: record courses that could not be downloaded.
 
-        Their faculty links were held back, so the dump silently lacks
-        those courses -- meta.py refuses to stamp the run until the
-        operator inspects and clears the marker.
+        Only HTTP/network failures are anomalies. A course page that
+        answered 200 without an acronym is "not offered this year" and is
+        a legitimate skip, so it does not block metadata stamping.
         """
         db = getattr(self, 'db', None)
         if db is None:
             return
-        for course_id, links in self.pending_links.items():
+        for course_id in sorted(self.download_failures):
+            links = self.pending_links.get(course_id, {})
             db.mark_incomplete(
-                "course {} never resolved (held-back faculty links: {})"
-                .format(course_id, ', '.join(sorted(links)) or 'none'))
+                "course {} could not be downloaded under any faculty context "
+                "(links held back: {})".format(
+                    course_id, ', '.join(sorted(links)) or 'none'))
 
     def parse_course_page(self, response):
         """Extract the Course from a cur_view page, or None when the page
-        does not describe a usable course."""
-        # Some course pages just point to another one; nothing to scrape.
-        if response.xpath('//*[@id="conteudoinner"]/div[1]/a').extract_first() is not None:
-            return None
+        does not describe a usable course.
 
+        Do not infer "this page points elsewhere" from an anchor in the
+        first content div: forwarded inter-university programs (e.g.
+        FCUP's IUD-M) carry an informational notice linking to the host
+        university there while still exposing the name, acronym and plan.
+        The actual data decides instead: a usable course has both.
+        """
         acronym = self.get_acronym(response)
         if not acronym:
             # Courses without an acronym are usually not available for
