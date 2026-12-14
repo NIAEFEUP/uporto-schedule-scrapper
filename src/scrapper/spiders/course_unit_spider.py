@@ -133,23 +133,26 @@ class CourseUnitSpider(scrapy.Spider):
         rows = db.cursor.fetchall()
         db.connection.close()
 
-        # A course can be offered by several faculties, but any
-        # participating faculty's Sigarra serves its occurrence listing,
-        # so crawl the listing once, under the first faculty.
-        courses = {}
+        # A joint course is offered by several faculties, and each faculty's
+        # occurrence listing can be a different subset (e.g. FCUP's L.EIC
+        # listing omits units only listed by FEUP). Crawl every participating
+        # faculty's listing; extractCourseUnits dedupes per (course,
+        # occurrence), so the union is exactly the course's full plan.
+        listings = []
         for course_id, year, faculty_id in rows:
-            courses.setdefault(course_id, (year, faculty_id))
+            listings.append((course_id, year, faculty_id))
 
         if self.course_ids:
             wanted = {int(c) for c in str(self.course_ids).split(',')}
-            courses = {cid: info for cid, info in courses.items()
-                       if cid in wanted}
+            listings = [row for row in listings if row[0] in wanted]
         if self.limit:
-            courses = dict(list(courses.items())[:int(self.limit)])
+            allowed = {row[0] for row in listings[:int(self.limit)]}
+            listings = [row for row in listings if row[0] in allowed]
 
-        self.log("Crawling {} courses".format(len(courses)))
+        self.log("Crawling {} course listings across {} faculties".format(
+            len({row[0] for row in listings}), len({row[2] for row in listings})))
 
-        for course_id, (year, faculty_id) in courses.items():
+        for course_id, year, faculty_id in listings:
             yield scrapy.http.Request(
                 url='https://sigarra.up.pt/{}/pt/ucurr_geral.pesquisa_ocorr_ucs_list?pv_ano_lectivo={}&pv_curso_id={}'.format(
                     faculty_id, year, course_id),
@@ -197,17 +200,37 @@ class CourseUnitSpider(scrapy.Spider):
         page_valid = bool(name) and name != 'Sem Resultados'
 
         if course_unit_id in self.visited_occurrences:
-            # Another course context already wrote this occurrence from
-            # this same page. The occurrence is in the dump, but THIS
-            # course's plan row may still be missing -- a per-course gap
-            # recorded regardless of which context claimed the page
-            # first, so the marker does not depend on request order.
+            # Another course context already wrote this occurrence. The
+            # occurrence is in the dump, but THIS course's plan may also
+            # include the unit: emit its CourseUnit (no occurrence -- one
+            # owner per Sigarra occurrence) from its own study-cycle row.
             if page_valid:
-                if self.extract_offering(response, course_unit_id) is None:
+                sigarra_uc_id = self.extract_sigarra_uc_id(response)
+                offering = self.extract_offering(response, course_unit_id)
+                if sigarra_uc_id is None:
+                    self.db.mark_incomplete(
+                        "course_unit for course {} at occurrence {} ({}): no "
+                        "pv_ucurr_id".format(course_id, course_unit_id, name))
+                elif offering is None:
                     self.db.mark_incomplete(
                         "course_unit for course {} at occurrence {} ({}): no "
                         "valid study-cycle row".format(
                             course_id, course_unit_id, name))
+                else:
+                    course_unit_year, _ects = offering
+                    acronym = self.extract_acronym(response)
+                    if acronym is None:
+                        self.db.mark_incomplete(
+                            "course_unit for course {} at occurrence {} ({}): "
+                            "no acronym".format(course_id, course_unit_id, name))
+                    else:
+                        yield CourseUnit(
+                            course_id=course_id,
+                            sigarra_uc_id=sigarra_uc_id,
+                            acronym=acronym,
+                            name=name,
+                            course_unit_year=course_unit_year,
+                        )
             return
 
         # The occurrence-level guards below never write the occurrence.
