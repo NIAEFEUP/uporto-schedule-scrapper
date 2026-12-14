@@ -66,7 +66,7 @@ def write_meta():
         db.insert('meta', {'key': 'scrape_year', 'value': str(scrape_year())})
         db.insert('meta', {'key': 'scraped_at',
                            'value': datetime.now(timezone.utc).isoformat()})
-        db.insert('meta', {'key': 'schema_version', 'value': '4'})
+        db.insert('meta', {'key': 'schema_version', 'value': '5'})
     finally:
         db.connection.close()
 
