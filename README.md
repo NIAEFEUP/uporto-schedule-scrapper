@@ -76,8 +76,9 @@ cd ./src && make smoke COURSES=22841,22862,10861
 ```
 
 > Upgrading from the pre-v4 scraper? Delete the old `database.db` once
-> (`make clean`). The new schema is not compatible, and the scraper now
-> refuses to run against a legacy dump.
+> (`make clean`). A v4 dump (semester on `course_unit`) can instead be
+> migrated with `python ./scripts/migrate_dump_to_v5.py`, which keeps a
+> `database.v4.db` backup; the scraper refuses to overwrite either shape.
 
 - Dumping data:
 
@@ -129,12 +130,10 @@ source:
 - course units are keyed by Sigarra's stable course-unit id (`pv_ucurr_id`),
   so a unit shared by several courses is recognizably the same subject
 - an occurrence page listing several courses belongs to its responsible course
-- annual units (`A`) emit a single row pinned to semester 1 — an accepted
-  product decision: the tts `CourseUnit.semester` column is a 1|2 scalar and
-  `Occurrence`'s `(id, year)` key forbids two rows per annual unit, exactly as
-  the pre-v4 extractor already collapsed them. Annual UCs therefore appear in
-  the semester-1 view only; representing them per semester would be a tts
-  contract change, not a scraper one.
+- the semester lives on the occurrence: a unit taught in both semesters has two
+  occurrences in the same year (Sigarra creates one per semester). Annual units
+  (`A`) emit a single occurrence pinned to semester 1. The semester was on
+  `course_unit` in v4, which could not represent the two-occurrence case.
 
 ## :triangular_ruler: Database design
 
@@ -169,7 +168,6 @@ erDiagram
         int sigarra_uc_id PK "Sigarra pv_ucurr_id"
         varchar acronym
         varchar name
-        smallint semester "1 | 2"
         smallint course_unit_year "1..6"
     }
     occurrence {
@@ -177,6 +175,7 @@ erDiagram
         int year PK
         int course_id FK
         int sigarra_uc_id FK
+        smallint semester "1 | 2"
         float ects
         varchar url
         varchar hash

@@ -82,6 +82,20 @@ class Database:
                 "Legacy dumps cannot be migrated in place -- run 'make clean' "
                 "and crawl again.".format(', '.join(missing)))
 
+        # v5 moved `semester` from course_unit to occurrence. A v4 dump has
+        # all the required tables, so the check above passes; catch it by
+        # shape and point at the one-off migration.
+        occurrence_columns = {row[1] for row in self.cursor.execute(
+            "PRAGMA table_info(occurrence)")}
+        course_unit_columns = {row[1] for row in self.cursor.execute(
+            "PRAGMA table_info(course_unit)")}
+        if 'semester' not in occurrence_columns or 'semester' in course_unit_columns:
+            raise RuntimeError(
+                "database.db is the v4 catalog schema (semester on course_unit, "
+                "not on occurrence). Migrate it with 'python "
+                "./scripts/migrate_dump_to_v5.py' (keeps a database.v4.db "
+                "backup) or run 'make clean' and crawl again.")
+
     def create_table(self):
         sql_script = open("./scrapper/database/dbs/create_db_sqlite3.sql").read()
         sql_commands = sql_script.split(";")

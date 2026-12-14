@@ -132,3 +132,7 @@ src/scripts/dump/data/*.sql
 .DS_Store
 
 src/.env
+
+# in-flight dump migration temp files
+*.db.new
+*.db.new-journal
