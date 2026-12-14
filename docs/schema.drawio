@@ -1,10 +1,10 @@
 <mxfile host="app.diagrams.net" type="device">
-  <diagram id="schema-4.0" name="schema-4.0">
+  <diagram id="schema-4.0" name="schema-5.0">
     <mxGraphModel dx="1420" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1650" pageHeight="900" math="0" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
-        <mxCell id="t_title" value="University of Porto catalogue - SQLite schema v4 (feeds the tts catalog, NIAEFEUP/tts#1007)" style="text;html=1;align=left;verticalAlign=middle;fontSize=14;fontStyle=1" vertex="1" parent="1">
+        <mxCell id="t_title" value="University of Porto catalogue - SQLite schema v5 (feeds the tts catalog, NIAEFEUP/tts#1007)" style="text;html=1;align=left;verticalAlign=middle;fontSize=14;fontStyle=1" vertex="1" parent="1">
           <mxGeometry x="60" y="20" width="700" height="30" as="geometry" />
         </mxCell>
         <mxCell id="t_faculty" value="faculty&#10;&#10;acronym (PK)&#10;name" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=6;fontSize=12;" vertex="1" parent="1">
@@ -16,10 +16,10 @@
         <mxCell id="t_faculty_course" value="faculty_course&#10;&#10;faculty_id (PK, FK faculty.acronym)&#10;course_id (PK, FK course.id)&#10;&#10;joint degrees get one row per faculty" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=6;fontSize=12;" vertex="1" parent="1">
           <mxGeometry x="320" y="320" width="280" height="140" as="geometry" />
         </mxCell>
-        <mxCell id="t_course_unit" value="course_unit&#10;&#10;course_id (PK, FK course.id)&#10;sigarra_uc_id (PK, pv_ucurr_id)&#10;acronym&#10;name&#10;semester (1 | 2)&#10;course_unit_year (1..6)" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=6;fontSize=12;" vertex="1" parent="1">
+        <mxCell id="t_course_unit" value="course_unit&#10;&#10;course_id (PK, FK course.id)&#10;sigarra_uc_id (PK, pv_ucurr_id)&#10;acronym&#10;name&#10;course_unit_year (1..6)" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=6;fontSize=12;" vertex="1" parent="1">
           <mxGeometry x="940" y="300" width="280" height="190" as="geometry" />
         </mxCell>
-        <mxCell id="t_occurrence" value="occurrence&#10;&#10;id (PK, Sigarra pv_ocorrencia_id)&#10;year (PK)&#10;course_id (FK)&#10;sigarra_uc_id (FK)&#10;ects (numeric)&#10;url&#10;hash" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=6;fontSize=12;" vertex="1" parent="1">
+        <mxCell id="t_occurrence" value="occurrence&#10;&#10;id (PK, Sigarra pv_ocorrencia_id)&#10;year (PK)&#10;course_id (FK)&#10;sigarra_uc_id (FK)&#10;semester (1 | 2)&#10;ects (numeric)&#10;url&#10;hash" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=6;fontSize=12;" vertex="1" parent="1">
           <mxGeometry x="1300" y="120" width="320" height="200" as="geometry" />
         </mxCell>
         <mxCell id="t_meta" value="meta&#10;&#10;key (PK)&#10;value&#10;&#10;scrape_year / scraped_at / schema_version" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=6;fontSize=12;dashed=1;" vertex="1" parent="1">
