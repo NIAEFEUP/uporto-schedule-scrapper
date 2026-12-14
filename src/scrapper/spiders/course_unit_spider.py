@@ -296,7 +296,6 @@ class CourseUnitSpider(scrapy.Spider):
             sigarra_uc_id=sigarra_uc_id,
             acronym=acronym,
             name=name,
-            semester=semester,
             course_unit_year=course_unit_year,
         )
 
@@ -305,6 +304,7 @@ class CourseUnitSpider(scrapy.Spider):
             year=year,
             course_id=course_id,
             sigarra_uc_id=sigarra_uc_id,
+            semester=semester,
             ects=ects,
             url=response.url,
             hash='',

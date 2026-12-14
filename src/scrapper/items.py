@@ -33,7 +33,6 @@ class CourseUnit(scrapy.Item):
     sigarra_uc_id = scrapy.Field()
     acronym = scrapy.Field()
     name = scrapy.Field()
-    semester = scrapy.Field()
     course_unit_year = scrapy.Field()
 
 
@@ -42,6 +41,7 @@ class Occurrence(scrapy.Item):
     year = scrapy.Field()
     course_id = scrapy.Field()
     sigarra_uc_id = scrapy.Field()
+    semester = scrapy.Field()
     ects = scrapy.Field()
     url = scrapy.Field()
     hash = scrapy.Field()

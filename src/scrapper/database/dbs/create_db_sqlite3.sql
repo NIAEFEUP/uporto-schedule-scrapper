@@ -1,13 +1,18 @@
 
 --
--- University of Porto catalogue - SQLite schema v4
+-- University of Porto catalogue - SQLite schema v5
 --
 -- The dump feeds the tts backend catalog (NIAEFEUP/tts#1007) and mirrors
 -- its university-catalog contract:
 --   faculty + faculty_course + course -> Faculty / FacultyCourse / Course
 --   course_unit                       -> CourseUnit (per-course subject)
---   occurrence                        -> Occurrence (composite PK id + year)
+--   occurrence                        -> Occurrence (composite PK id + year,
+--                                        semester per occurrence)
 --   meta                              -> scrape provenance (not ingested)
+--
+-- v5 moved `semester` from `course_unit` to `occurrence`: a unit taught in
+-- both semesters has two occurrences in the same academic year. A v4 dump
+-- can be migrated with `python ./scripts/migrate_dump_to_v5.py`.
 --
 -- The only consumer is the tts ingest: copy database.db to the tts repo
 -- root and run `bun run catalog:ingest` there.
@@ -66,7 +71,6 @@ CREATE TABLE `course_unit` (
   `sigarra_uc_id` int(11) NOT NULL,
   `acronym` varchar(16) NOT NULL,
   `name` varchar(200) NOT NULL,
-  `semester` smallint(6) NOT NULL,
   `course_unit_year` smallint(6) NOT NULL,
   PRIMARY KEY (`course_id`, `sigarra_uc_id`),
   FOREIGN KEY (`course_id`) REFERENCES `course`(`id`) ON DELETE CASCADE ON UPDATE CASCADE
@@ -76,9 +80,11 @@ CREATE TABLE `course_unit` (
 --
 -- Table structure for table `occurrence`
 --
--- One row per (course unit, course, academic year) tuple in the
--- Sigarra catalog. `id` is Sigarra's `pv_ocorrencia_id`: it is reused
--- across academic years, so the primary key is the composite
+-- One row per (course unit, course, academic year, semester) in the
+-- Sigarra catalog. A unit taught in both semesters legitimately has two
+-- occurrences in the same academic year, so the semester lives here and
+-- not on `course_unit`. `id` is Sigarra's `pv_ocorrencia_id`: it is
+-- reused across academic years, so the primary key is the composite
 -- (id, year).
 --
 
@@ -87,6 +93,7 @@ CREATE TABLE `occurrence` (
   `year` int(11) NOT NULL,
   `course_id` int(11) NOT NULL,
   `sigarra_uc_id` int(11) NOT NULL,
+  `semester` smallint(6) NOT NULL,
   `ects` float(4) NOT NULL,
   `url` varchar(2000) NOT NULL,
   `hash` varchar(64) NOT NULL DEFAULT '',
