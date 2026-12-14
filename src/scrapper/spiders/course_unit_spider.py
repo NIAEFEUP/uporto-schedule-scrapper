@@ -215,14 +215,22 @@ class CourseUnitSpider(scrapy.Spider):
         # context may still claim the same page, and closed() reports
         # only occurrences no context managed to write.
         if not page_valid:
-            # 'Sem Resultados' / no heading: Sigarra's normal no-data
-            # state for a listed occurrence (the pre-v4 scraper skipped
-            # these silently). Not an anomaly -- nothing could be
-            # ingested from the page.
-            self.empty_occurrences.add(course_unit_id)
-            self.skipped_occurrences.add(course_unit_id)
-            self.logger.info(
-                "Occurrence %s has no results page -- skipping", course_unit_id)
+            if name == 'Sem Resultados':
+                # 'Sem Resultados': Sigarra's normal no-data state for a
+                # listed occurrence (the pre-v4 scraper skipped these
+                # silently). Legitimate skip; nothing could be ingested.
+                self.empty_occurrences.add(course_unit_id)
+                self.skipped_occurrences.add(course_unit_id)
+                self.logger.info(
+                    "Occurrence %s has no results page -- skipping",
+                    course_unit_id)
+            else:
+                # 200 without a heading: a malformed page, not the normal
+                # empty state. Leave it eligible for closed()'s anomaly
+                # report.
+                self.logger.warning(
+                    "Occurrence %s has no valid heading -- no context can "
+                    "write it", course_unit_id)
             return
 
         # Sigarra's stable course-unit id. It never shows up in the page

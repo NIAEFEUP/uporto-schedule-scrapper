@@ -38,11 +38,12 @@ class CourseSpider(scrapy.Spider):
         # Faculty contexts whose detail request was already attempted per
         # course, so a failing context is never retried in a loop.
         self.attempted = {}
-        # Courses whose detail could not be downloaded at all (network or
-        # HTTP failure). Only these are anomalies: a 200 page without an
-        # acronym is Sigarra's normal "not offered this year" case and is
-        # skipped silently, as the pre-v4 scraper did.
-        self.download_failures = set()
+        # Courses whose detail could not be read: a download/HTTP failure or
+        # a malformed 200 page (acronym present, course name missing). Only
+        # these are anomalies; a 200 page without an acronym is Sigarra's
+        # normal "not offered this year" case and is skipped silently, as
+        # the pre-v4 scraper did.
+        self.unreadable_courses = set()
         logging.getLogger('scrapy').propagate = False
 
     def get_year(self):
@@ -157,7 +158,9 @@ class CourseSpider(scrapy.Spider):
         faculty_id = meta.get('faculty_id')
         if course_id is None:
             return
-        self.download_failures.add(course_id)
+        # Courses whose detail could not be read (HTTP/network failure or
+        # malformed 200 page).
+        self.unreadable_courses.add(course_id)
         self.logger.warning(
             "Course %s detail download failed under %s: %r",
             course_id, faculty_id, failure.value)
@@ -199,19 +202,21 @@ class CourseSpider(scrapy.Spider):
             course_id, faculty_id)
 
     def parse_course(self, response):
-        course = self.parse_course_page(response)
+        course, page_status = self.parse_course_page(response)
         course_id = response.meta['course_id']
         faculty_id = response.meta['faculty_id']
 
         if course is None:
-            if response.status != 200:
-                # A response we cannot use (e.g. 503 after retries).
-                self.download_failures.add(course_id)
+            if response.status != 200 or page_status == 'no-name':
+                # A response we cannot use (503 after retries) or a
+                # malformed page: an anomaly, unless another faculty
+                # context resolves it.
+                self.unreadable_courses.add(course_id)
             else:
-                # 200 but no acronym/name: Sigarra's "not offered this
+                # 200 without an acronym: Sigarra's "not offered this
                 # year" case. Legitimate skip; no anomaly.
                 self.logger.info(
-                    "Course %s has no acronym or name under %s -- skipping "
+                    "Course %s has no acronym under %s -- skipping "
                     "(not offered this year)", course_id, faculty_id)
             yield from self.retry_course(course_id, faculty_id)
             return
@@ -219,7 +224,7 @@ class CourseSpider(scrapy.Spider):
         yield course
 
         self.resolved_courses.add(course_id)
-        self.download_failures.discard(course_id)
+        self.unreadable_courses.discard(course_id)
         # The course now exists: every participating faculty's link is a
         # real offering, so write them all -- including contexts whose own
         # detail attempt failed.
@@ -231,25 +236,41 @@ class CourseSpider(scrapy.Spider):
         self.pending_links.pop(course_id, None)
 
     def closed(self, reason):
-        """After the crawl: record courses that could not be downloaded.
+        """After the crawl: record what could not be resolved.
 
-        Only HTTP/network failures are anomalies. A course page that
-        answered 200 without an acronym is "not offered this year" and is
-        a legitimate skip, so it does not block metadata stamping.
+        Two anomalies block metadata stamping: courses whose detail could
+        not be read (HTTP/network failure or malformed page), and — when
+        the crawl did not finish normally — courses still holding
+        pending links, because Scrapy drops queued requests without
+        calling their errbacks. A 200 page without an acronym is
+        "not offered this year" and stays a legitimate skip.
         """
         db = getattr(self, 'db', None)
         if db is None:
             return
-        for course_id in sorted(self.download_failures):
+        marked = set()
+        for course_id in sorted(self.unreadable_courses):
             links = self.pending_links.get(course_id, {})
             db.mark_incomplete(
-                "course {} could not be downloaded under any faculty context "
-                "(links held back: {})".format(
+                "course {} could not be downloaded or parsed under any faculty "
+                "context (links held back: {})".format(
                     course_id, ', '.join(sorted(links)) or 'none'))
+            marked.add(course_id)
+        if reason != 'finished':
+            for course_id, links in sorted(self.pending_links.items()):
+                if course_id in marked:
+                    continue
+                db.mark_incomplete(
+                    "crawl closed before course {} resolved (reason: {}; "
+                    "links held back: {})".format(
+                        course_id, reason, ', '.join(sorted(links)) or 'none'))
 
     def parse_course_page(self, response):
-        """Extract the Course from a cur_view page, or None when the page
-        does not describe a usable course.
+        """Extract the Course from a cur_view page.
+
+        Returns ``(course, status)`` where ``status`` is ``'ok'``,
+        ``'no-acronym'`` (Sigarra's "not offered this year" case) or
+        ``'no-name'`` (a malformed page, which is an anomaly).
 
         Do not infer "this page points elsewhere" from an anchor in the
         first content div: forwarded inter-university programs (e.g.
@@ -261,12 +282,12 @@ class CourseSpider(scrapy.Spider):
         if not acronym:
             # Courses without an acronym are usually not available for
             # the current year.
-            return None
+            return None, 'no-acronym'
 
         name = clean_text(response.xpath(
             'string(//*[@id="conteudoinner"]/h1[2])').get())
         if not name:
-            return None
+            return None, 'no-name'
 
         return Course(
             id=response.meta['course_id'],
@@ -275,4 +296,4 @@ class CourseSpider(scrapy.Spider):
             course_type=response.meta['course_type'],
             year=self.year,
             url=response.url,
-        )
+        ), 'ok'
